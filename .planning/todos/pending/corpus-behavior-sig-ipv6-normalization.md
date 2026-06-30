@@ -2,6 +2,7 @@
 created: 2026-06-13
 title: Fix behavior_signature_hash IPv6 bare-address normalization (needs CorpusSchemaVersion bump)
 area: internal/corpus
+resolves_phase: 32
 files:
   - internal/corpus/behavior_sig.go
   - internal/corpus/behavior_sig_test.go
