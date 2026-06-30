@@ -129,7 +129,12 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
   3. Three signing roles are confirmed separate (corpus-signing key, per-machine enrollment key, aggregator org key) and held in distinct config fields; tests assert zero overlap between key paths
   4. A machine whose enrollment cert has been revoked is rejected by the aggregator on subsequent pushes
   5. `corpus.canonicalSigningInput` includes `nonce` and `issued_at`; canonical-input stability tests pass and this breaking wire-format change is committed before any push integration test file is written
-**Plans**: TBD
+**Plans**: 5 plans
+- [ ] 32-01-PLAN.md — PUSH-01: nonce+issued_at into canonicalSigningInput, schema bump 1.0→1.1, folded IPv6 normalize fix (Wave 1)
+- [ ] 32-02-PLAN.md — ENROLL-01/04: aggregator PKI core (CA bootstrap, SignCSR, fingerprint, enrolled-machines store + revoked-set), runtime-only keys (Wave 1)
+- [ ] 32-03-PLAN.md — ENROLL-02/03: per-machine enrollment key + CSR, three-key zero-overlap, VerifyEnvelopeSignature, Push/Aggregate config surface (Wave 2)
+- [ ] 32-04-PLAN.md — AGG-02/ENROLL-05: aggregator mutual-TLS server + TLS-required gate (no plaintext/--no-tls), enrollment endpoint, revocation 403 (Wave 2)
+- [ ] 32-05-PLAN.md — AGG-01: `beekeeper aggregate` (init/serve/revoke) + `beekeeper enroll` (fingerprint pin + mandatory typed confirm, no --skip-verification) (Wave 3)
 
 ### Phase 33: Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate
 **Goal**: A machine can push a signed confirmed-malicious envelope to the aggregator; the aggregator verifies enrollment, accumulates fleet corroboration, rate-limits per machine, and enforces `action_hint` string equality backed by a fuzz release gate
@@ -235,7 +240,7 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 | 29. Layer 3 Scoped Override + Per-Rule Severity | v1.5.0 | 2/2 | Complete | 2026-06-21 |
 | 30. Docs, Home Page & Boundary Statements | v1.5.0 | 1/1 | Complete | 2026-06-22 |
 | 31. Test, Coverage & E2E + CI Matrix (Gate 2 after) | v1.5.0 | 1/1 | Complete — **Gate 2 PASSED** (maintainer-signed v1.1.0 tag) | 2026-06-22 |
-| 32. Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | v1.6.0 | 0/TBD | Not started | - |
+| 32. Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | v1.6.0 | 0/5 | Planned (3 waves) | - |
 | 33. Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | v1.6.0 | 0/TBD | Not started | - |
 | 34. Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | v1.6.0 | 0/TBD | Not started | - |
 | 35. Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | v1.6.0 | 0/TBD | Not started | - |

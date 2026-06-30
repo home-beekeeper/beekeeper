@@ -98,14 +98,14 @@ Final mapping (roadmapper-confirmed 2026-06-30; ROADMAP.md written). Each requir
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| ENROLL-01 | Phase 32 | Pending |
-| ENROLL-02 | Phase 32 | Pending |
-| ENROLL-03 | Phase 32 | Pending |
-| ENROLL-04 | Phase 32 | Pending |
-| ENROLL-05 | Phase 32 | Pending |
-| AGG-01 | Phase 32 | Pending |
-| AGG-02 | Phase 32 | Pending |
-| PUSH-01 | Phase 32 | Pending |
+| ENROLL-01 | Phase 32 | Planned (32-02) |
+| ENROLL-02 | Phase 32 | Planned (32-03) |
+| ENROLL-03 | Phase 32 | Planned (32-03) |
+| ENROLL-04 | Phase 32 | Planned (32-02) |
+| ENROLL-05 | Phase 32 | Planned (32-04) |
+| AGG-01 | Phase 32 | Planned (32-05) |
+| AGG-02 | Phase 32 | Planned (32-04) |
+| PUSH-01 | Phase 32 | Planned (32-01) |
 | PUSH-02 | Phase 33 | Pending |
 | PUSH-03 | Phase 33 | Pending |
 | AGG-03 | Phase 33 | Pending |
