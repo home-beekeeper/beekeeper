@@ -26,16 +26,16 @@ See: .planning/PROJECT.md (updated 2026-06-22 -- v1.5.0 milestone close)
 
 ## Current Position
 
-Phase: Roadmap complete — ready to plan Phase 32
-Plan: —
-Status: Roadmap written; awaiting /gsd-plan-phase 32
-Last activity: 2026-06-30 — Roadmap created (Phases 32–36, 30 requirements mapped)
+Phase: 32 PLANNED & verified — ready to execute
+Plan: 32-01..05 (5 plans, 3 waves). Wave 1: 32-01 PUSH-01 ∥ 32-02 ENROLL-01/04 · Wave 2: 32-03 ENROLL-02/03 ∥ 32-04 AGG-02/ENROLL-05 · Wave 3: 32-05 AGG-01
+Status: Phase 32 planned (opus) + plan-checker PASSED (0 blockers/0 warnings). Next: /gsd-execute-phase 32
+Last activity: 2026-06-30 — Milestone v1.6.0 started: research (4 agents + synth) → 30 requirements → roadmap (Phases 32–36) → Phase 32 CONTEXT (defaults locked: online CA, fingerprint-pin, org-CA serving cert, schema 1.0→1.1 batching the IPv6 todo) → RESEARCH + VALIDATION → 5 plans → plan-checker PASSED
 
 ## Phase Summary (v1.6.0 — Corpus Flywheel / Team-Enterprise First Responder)
 
 | Phase | Name | Requirements | Status |
 |-------|------|--------------|--------|
-| 32 | Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | ENROLL-01..05, AGG-01, AGG-02, PUSH-01 | Not started |
+| 32 | Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | ENROLL-01..05, AGG-01, AGG-02, PUSH-01 | Planned & verified (5 plans, 3 waves; plan-checker PASSED) |
 | 33 | Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | PUSH-02, PUSH-03, AGG-03, AGG-04, AGG-07, SDEF-02 | Not started |
 | 34 | Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | AGG-05, AGG-06, PUSH-04, PUSH-06 | Not started |
 | 35 | Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | PUSH-05, ACT-01..06, SDEF-01 | Not started |
