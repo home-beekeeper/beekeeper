@@ -3,10 +3,10 @@ gsd_state_version: 1.0
 milestone: v1.6.0
 milestone_name: Corpus Flywheel / Team-Enterprise First Responder
 status: planning
-last_updated: "2026-06-30T16:25:35.127Z"
+last_updated: "2026-06-30T18:00:00.000Z"
 last_activity: 2026-06-30
 progress:
-  total_phases: 0
+  total_phases: 5
   completed_phases: 0
   total_plans: 0
   completed_plans: 0
@@ -26,10 +26,20 @@ See: .planning/PROJECT.md (updated 2026-06-22 -- v1.5.0 milestone close)
 
 ## Current Position
 
-Phase: Not started (defining requirements)
+Phase: Roadmap complete — ready to plan Phase 32
 Plan: —
-Status: Defining requirements
-Last activity: 2026-06-30 — Milestone v1.6.0 started
+Status: Roadmap written; awaiting /gsd-plan-phase 32
+Last activity: 2026-06-30 — Roadmap created (Phases 32–36, 30 requirements mapped)
+
+## Phase Summary (v1.6.0 — Corpus Flywheel / Team-Enterprise First Responder)
+
+| Phase | Name | Requirements | Status |
+|-------|------|--------------|--------|
+| 32 | Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | ENROLL-01..05, AGG-01, AGG-02, PUSH-01 | Not started |
+| 33 | Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | PUSH-02, PUSH-03, AGG-03, AGG-04, AGG-07, SDEF-02 | Not started |
+| 34 | Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | AGG-05, AGG-06, PUSH-04, PUSH-06 | Not started |
+| 35 | Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | PUSH-05, ACT-01..06, SDEF-01 | Not started |
+| 36 | End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit | SDEF-03..06 | Not started |
 
 ## Phase Summary (v1.5.0 — Install Posture, ships as v1.1.0)
 

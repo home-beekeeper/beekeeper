@@ -94,7 +94,7 @@ Explicitly excluded. Documented to prevent scope creep.
 
 ## Traceability
 
-Proposed mapping (the roadmapper finalizes ROADMAP.md and this table). Each requirement maps to exactly one phase.
+Final mapping (roadmapper-confirmed 2026-06-30; ROADMAP.md written). Each requirement maps to exactly one phase.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
@@ -136,4 +136,4 @@ Proposed mapping (the roadmapper finalizes ROADMAP.md and this table). Each requ
 
 ---
 *Requirements defined: 2026-06-30*
-*Last updated: 2026-06-30 after initial definition*
+*Last updated: 2026-06-30 — traceability finalized after roadmap creation (Phases 32–36)*
