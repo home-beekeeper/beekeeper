@@ -21,8 +21,8 @@ Requirements for this milestone. Each maps to exactly one roadmap phase (32–36
 ### ENROLL — Fleet Enrollment & PKI Key Model
 
 - [x] **ENROLL-01**: An org operator can stand up an org trust root (CA) and enroll a machine into the fleet, the machine receiving a per-machine enrollment certificate issued by the org CA (no trust-on-first-use).
-- [ ] **ENROLL-02**: Each enrolled machine holds a distinct per-machine push keypair bound to its enrollment-certificate identity, stored owner-only, separate from the local corpus-signing key.
-- [ ] **ENROLL-03**: The three signing roles are separated and never conflated — (a) local corpus-signing key (integrity only, never used for push); (b) per-machine push/enrollment key+cert (authenticates the machine to the aggregator); (c) aggregator org-signing key + org CA root (signs fan-out, anchors fleet trust).
+- [x] **ENROLL-02**: Each enrolled machine holds a distinct per-machine push keypair bound to its enrollment-certificate identity, stored owner-only, separate from the local corpus-signing key.
+- [x] **ENROLL-03**: The three signing roles are separated and never conflated — (a) local corpus-signing key (integrity only, never used for push); (b) per-machine push/enrollment key+cert (authenticates the machine to the aggregator); (c) aggregator org-signing key + org CA root (signs fan-out, anchors fleet trust).
 - [x] **ENROLL-04**: The aggregator org-signing key and org CA private key are runtime-configurable and generated outside the repo (CI/operator), never committed and never shared with any test key; tests use a generated-in-CI throwaway key.
 - [ ] **ENROLL-05**: An operator can revoke a machine's enrollment so the aggregator rejects further pushes from that machine.
 
