@@ -8,6 +8,151 @@ import (
 	"testing"
 )
 
+// TestCanonicalSigningInputRoundTrip verifies the full sign+verify round-trip after
+// the Phase 32 nonce fix: nonce and issuedAt are now part of the signed bytes.
+//
+// Behavior assertions:
+//   - SignEnvelope returns a block; recomputing canonicalSigningInput with the same
+//     nonce+issuedAt and verifying with the public key returns true.
+//   - Substituting a different nonce into the block makes verification return false.
+//   - Substituting a different issuedAt into the block makes verification return false.
+//
+// Covers: T-32-01 (replay prevention).
+func TestCanonicalSigningInputRoundTrip(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), "corpus-signing.key")
+
+	env := PushEnvelope{
+		Signature: EnvelopeSignature{
+			PackageOrExtensionID:  "npm:test-pkg",
+			Version:               "1.0.0",
+			BehaviorSignatureHash: BehaviorSigHash("bash", "~/.ssh/id_rsa", ""),
+		},
+		TrueLabel:      "malicious",
+		ConfidenceTier: "enforce",
+		SourceCount:    2,
+		Scope:          ScopeOrgOnly,
+		ActionHint:     ActionHintWatchAndBlock,
+	}
+
+	block, err := SignEnvelope(env, keyPath)
+	if err != nil {
+		t.Fatalf("SignEnvelope: %v", err)
+	}
+
+	priv, err := LoadOrCreateSigningKey(keyPath)
+	if err != nil {
+		t.Fatalf("LoadOrCreateSigningKey: %v", err)
+	}
+	pub := priv.Public().(ed25519.PublicKey)
+
+	t.Run("round_trip_verifies_true", func(t *testing.T) {
+		msg, err := canonicalSigningInput(env, block.Nonce, block.IssuedAt)
+		if err != nil {
+			t.Fatalf("canonicalSigningInput: %v", err)
+		}
+		sigBytes, err := hex.DecodeString(block.Signature)
+		if err != nil {
+			t.Fatalf("decode signature hex: %v", err)
+		}
+		if !ed25519.Verify(pub, msg, sigBytes) {
+			t.Error("round-trip: ed25519.Verify returned false (expected true)")
+		}
+	})
+
+	t.Run("nonce_substitution_verifies_false", func(t *testing.T) {
+		// Mutate the nonce — recomputed signed bytes differ from what was signed.
+		differentNonce := "aabbccddeeff00112233445566778899"
+		if differentNonce == block.Nonce {
+			differentNonce = "00112233445566778899aabbccddeeff"
+		}
+		msg, err := canonicalSigningInput(env, differentNonce, block.IssuedAt)
+		if err != nil {
+			t.Fatalf("canonicalSigningInput (mutated nonce): %v", err)
+		}
+		sigBytes, err := hex.DecodeString(block.Signature)
+		if err != nil {
+			t.Fatalf("decode signature hex: %v", err)
+		}
+		if ed25519.Verify(pub, msg, sigBytes) {
+			t.Error("nonce substitution: ed25519.Verify returned true (expected false — replay prevention broken)")
+		}
+	})
+
+	t.Run("issued_at_substitution_verifies_false", func(t *testing.T) {
+		// Mutate the issuedAt — different timestamp in signed bytes.
+		differentIssuedAt := "2000-01-01T00:00:00Z"
+		if differentIssuedAt == block.IssuedAt {
+			differentIssuedAt = "2000-01-02T00:00:00Z"
+		}
+		msg, err := canonicalSigningInput(env, block.Nonce, differentIssuedAt)
+		if err != nil {
+			t.Fatalf("canonicalSigningInput (mutated issuedAt): %v", err)
+		}
+		sigBytes, err := hex.DecodeString(block.Signature)
+		if err != nil {
+			t.Fatalf("decode signature hex: %v", err)
+		}
+		if ed25519.Verify(pub, msg, sigBytes) {
+			t.Error("issuedAt substitution: ed25519.Verify returned true (expected false — freshness commitment broken)")
+		}
+	})
+}
+
+// TestSignEnvelopeNonceInSignedBytes verifies that the nonce and issuedAt returned
+// by SignEnvelope are the exact values committed to the signed bytes (Pitfall 2).
+//
+// If SignEnvelope generated nonce AFTER signing (the old bug), the round-trip would
+// fail because the nonce in the block would not match the nonce used in the signed input.
+//
+// Covers: T-32-01 (nonce committed before signing).
+func TestSignEnvelopeNonceInSignedBytes(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), "corpus-signing.key")
+
+	env := PushEnvelope{
+		Signature:      EnvelopeSignature{PackageOrExtensionID: "npm:replay-test", Version: "2.0.0"},
+		TrueLabel:      "malicious",
+		ConfidenceTier: "watch",
+		SourceCount:    1,
+		Scope:          ScopeOrgOnly,
+		ActionHint:     ActionHintWatchAndBlock,
+	}
+
+	block, err := SignEnvelope(env, keyPath)
+	if err != nil {
+		t.Fatalf("SignEnvelope: %v", err)
+	}
+
+	// The block must carry non-empty nonce and issuedAt.
+	if block.Nonce == "" {
+		t.Fatal("SignEnvelope: Nonce is empty")
+	}
+	if block.IssuedAt == "" {
+		t.Fatal("SignEnvelope: IssuedAt is empty")
+	}
+
+	// Recompute the signed bytes using the nonce+issuedAt from the block —
+	// these must be byte-identical to what was signed.
+	priv, err := LoadOrCreateSigningKey(keyPath)
+	if err != nil {
+		t.Fatalf("LoadOrCreateSigningKey: %v", err)
+	}
+	pub := priv.Public().(ed25519.PublicKey)
+
+	msg, err := canonicalSigningInput(env, block.Nonce, block.IssuedAt)
+	if err != nil {
+		t.Fatalf("canonicalSigningInput: %v", err)
+	}
+	sigBytes, err := hex.DecodeString(block.Signature)
+	if err != nil {
+		t.Fatalf("decode signature hex: %v", err)
+	}
+
+	// If nonce+issuedAt were generated AFTER signing (old bug), this will fail.
+	if !ed25519.Verify(pub, msg, sigBytes) {
+		t.Error("SignEnvelope: nonce/issuedAt in block do not match signed bytes — were they generated after signing?")
+	}
+}
+
 // TestLoadOrCreateSigningKeyGeneratesOnFirstRun verifies that LoadOrCreateSigningKey
 // generates a valid Ed25519 key on the first call and persists it at the key path.
 func TestLoadOrCreateSigningKeyGeneratesOnFirstRun(t *testing.T) {
