@@ -193,6 +193,60 @@ func FingerprintHex(certDER []byte) (string, error) {
 	return string(buf), nil
 }
 
+// SignCSR parses a DER-encoded certificate signing request, verifies its self-signature,
+// and issues a leaf enrollment certificate signed by the org CA.
+//
+// The issued certificate:
+//   - Has a cryptographically random 128-bit serial number
+//   - Copies Subject from the CSR (preserving the machine's CommonName as machine ID)
+//   - Has KeyUsageDigitalSignature + ExtKeyUsageClientAuth (enrollment cert only)
+//   - Is NOT a CA (no IsCA, no KeyUsageCertSign)
+//   - Verifies against a CertPool containing only the org CA root
+//
+// A CSR with an invalid self-signature is rejected fail-closed with a wrapped error.
+// All errors are prefixed with "aggregate:" for log clarity.
+//
+// validityDays is typically machineValidityDays (365); passed as a parameter so that
+// callers (CLI, tests) control the window without importing this constant.
+func SignCSR(csrDER, caCertDER []byte, caPriv ed25519.PrivateKey, validityDays int) ([]byte, error) {
+	csr, err := x509.ParseCertificateRequest(csrDER)
+	if err != nil {
+		return nil, fmt.Errorf("aggregate: SignCSR: parse CSR: %w", err)
+	}
+	// Reject CSRs with an invalid self-signature (T-32-05).
+	if err := csr.CheckSignature(); err != nil {
+		return nil, fmt.Errorf("aggregate: SignCSR: CSR signature invalid: %w", err)
+	}
+
+	caCert, err := x509.ParseCertificate(caCertDER)
+	if err != nil {
+		return nil, fmt.Errorf("aggregate: SignCSR: parse CA certificate: %w", err)
+	}
+
+	// Cryptographically random 128-bit serial (prevents serial collisions).
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil, fmt.Errorf("aggregate: SignCSR: generate serial: %w", err)
+	}
+
+	template := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      csr.Subject, // preserve CommonName as machine identity
+		NotBefore:    time.Now().UTC(),
+		NotAfter:     time.Now().UTC().Add(time.Duration(validityDays) * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		// No IsCA, no KeyUsageCertSign — leaf cert only (T-32-05).
+	}
+
+	// Issue from CA: parent=caCert, pub=csr.PublicKey, signer=caPriv.
+	derBytes, err := x509.CreateCertificate(rand.Reader, template, caCert, csr.PublicKey, caPriv)
+	if err != nil {
+		return nil, fmt.Errorf("aggregate: SignCSR: create certificate: %w", err)
+	}
+	return derBytes, nil
+}
+
 // writeOwnerOnlyKey writes the raw Ed25519 private key bytes to path with owner-only
 // permissions (0600). Mirrors LoadOrCreateSigningKey in internal/corpus/signer.go.
 func writeOwnerOnlyKey(path string, key ed25519.PrivateKey) error {
