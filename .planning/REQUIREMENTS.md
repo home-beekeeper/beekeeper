@@ -24,12 +24,12 @@ Requirements for this milestone. Each maps to exactly one roadmap phase (32–36
 - [x] **ENROLL-02**: Each enrolled machine holds a distinct per-machine push keypair bound to its enrollment-certificate identity, stored owner-only, separate from the local corpus-signing key.
 - [x] **ENROLL-03**: The three signing roles are separated and never conflated — (a) local corpus-signing key (integrity only, never used for push); (b) per-machine push/enrollment key+cert (authenticates the machine to the aggregator); (c) aggregator org-signing key + org CA root (signs fan-out, anchors fleet trust).
 - [x] **ENROLL-04**: The aggregator org-signing key and org CA private key are runtime-configurable and generated outside the repo (CI/operator), never committed and never shared with any test key; tests use a generated-in-CI throwaway key.
-- [ ] **ENROLL-05**: An operator can revoke a machine's enrollment so the aggregator rejects further pushes from that machine.
+- [x] **ENROLL-05**: An operator can revoke a machine's enrollment so the aggregator rejects further pushes from that machine.
 
 ### AGG — Self-Hosted Org Aggregator
 
 - [ ] **AGG-01**: An org can run a self-hosted aggregator via `beekeeper aggregate serve`, a subcommand of the same single binary; no vendor-maintained cloud is required or used.
-- [ ] **AGG-02**: The aggregator serves over TLS only — mutual TLS using the org CA, where enrollment certs are the client certs; there is no plaintext / `--no-tls` mode.
+- [x] **AGG-02**: The aggregator serves over TLS only — mutual TLS using the org CA, where enrollment certs are the client certs; there is no plaintext / `--no-tls` mode.
 - [ ] **AGG-03**: The aggregator verifies each inbound push before accepting it — machine enrollment cert (chains to the org root, not revoked) + Ed25519 envelope signature + nonce freshness against the durable store.
 - [ ] **AGG-04**: The aggregator accumulates fleet-level corroboration across machines via the pure `policy.CorroborateOutcome`, records `source_count`, and re-signs fan-out envelopes with the org key.
 - [ ] **AGG-05**: The aggregator fans out confirmed `watch_and_block` signals to subscribed machines over SSE using a bounded worker pool.
