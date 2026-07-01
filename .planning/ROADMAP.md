@@ -256,7 +256,7 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 | 29. Layer 3 Scoped Override + Per-Rule Severity | v1.5.0 | 2/2 | Complete | 2026-06-21 |
 | 30. Docs, Home Page & Boundary Statements | v1.5.0 | 1/1 | Complete | 2026-06-22 |
 | 31. Test, Coverage & E2E + CI Matrix (Gate 2 after) | v1.5.0 | 1/1 | Complete — **Gate 2 PASSED** (maintainer-signed v1.1.0 tag) | 2026-06-22 |
-| 32. Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | v1.6.0 | 5/5 | Complete   | 2026-07-01 |
+| 32. Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | v1.6.0 | 5/5 | Complete    | 2026-07-01 |
 | 33. Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | v1.6.0 | 0/TBD | Not started | - |
 | 34. Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | v1.6.0 | 0/TBD | Not started | - |
 | 35. Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | v1.6.0 | 0/TBD | Not started | - |
