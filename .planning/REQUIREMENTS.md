@@ -5,6 +5,7 @@
 **Scope source:** `beekeeper-corpus-milestone-prd.md` §6 (self-host org aggregation + signed push, the v1.1–1.9 band). First slice only — a minimal end-to-end two-machine containment loop. Builds on v1.4.0's frozen `CorpusSchemaVersion 1.0` + emitted-in-shape push envelope: **transport wiring, not redesign.**
 
 **Milestone boundary decisions (maintainer, 2026-06-30):**
+
 - Enrollment = **PKI bootstrap** (org CA / cert-chain + mutual TLS), not trust-on-first-use.
 - Replay defense = **durable bbolt nonce store** in the first slice (closes the aggregator-restart replay window now).
 - Receive-side enforce tier = **unsigned overlay (allow→warn) + watcher block** as the enforce-tier; overlay-entry signing (hard block) deferred to the hardening band.
@@ -37,7 +38,7 @@ Requirements for this milestone. Each maps to exactly one roadmap phase (32–36
 
 ### PUSH — Signed Push Channel & Durable Replay Defense
 
-- [ ] **PUSH-01**: `corpus.canonicalSigningInput` includes `nonce` and `issued_at`, so a captured envelope cannot be replayed with a fresh nonce/timestamp — the breaking wire-format fix, landed BEFORE any transport code.
+- [x] **PUSH-01**: `corpus.canonicalSigningInput` includes `nonce` and `issued_at`, so a captured envelope cannot be replayed with a fresh nonce/timestamp — the breaking wire-format fix, landed BEFORE any transport code.
 - [ ] **PUSH-02**: The push-envelope `signing` block (issuer / signature / issued_at / nonce) is populated on emit for the first time.
 - [ ] **PUSH-03**: A machine pushes a newly-confirmed adjudication to the configured aggregator over TLS; `PushNewlyConfirmed` is a no-op when no aggregator is configured.
 - [ ] **PUSH-04**: A receiving machine subscribes to the aggregator via an outbound long-lived SSE stream (NAT-transparent; resumes via `Last-Event-ID`).
@@ -130,6 +131,7 @@ Final mapping (roadmapper-confirmed 2026-06-30; ROADMAP.md written). Each requir
 | SDEF-06 | Phase 36 | Pending |
 
 **Coverage:**
+
 - v1.6.0 requirements: 30 total
 - Mapped to phases: 30
 - Unmapped: 0 ✓
