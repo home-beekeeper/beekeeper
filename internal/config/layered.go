@@ -262,6 +262,16 @@ func merge(dst, src Config) Config {
 	// silently zero-valued (do NOT repeat the v1.4.0 FRB-05 missing-merge bug).
 	dst.Posture = mergePosture(dst.Posture, src.Posture)
 
+	// PushConfig (ENROLL-02, T-32-10) — TRUSTED layers only. A trusted layer MAY
+	// set any push field (aggregator URL, enrollment paths, etc.). src wins per field
+	// where non-zero. NOT merged from untrusted layers — see mergeUntrusted.
+	dst.Push = mergePushConfig(dst.Push, src.Push)
+
+	// AggregateConfig (AGG-01, T-32-10) — TRUSTED layers only. A trusted layer MAY
+	// set any aggregate field (CA/serving key paths, listen addr, etc.). src wins
+	// per field where non-zero. NOT merged from untrusted layers — see mergeUntrusted.
+	dst.Aggregate = mergeAggregateConfig(dst.Aggregate, src.Aggregate)
+
 	return dst
 }
 
@@ -376,6 +386,24 @@ func mergeUntrusted(dst, src Config, layerName string) Config {
 	// raise a rule warn->block (a tightening); a block->warn loosening is refused.
 	// Merged in BOTH merge() and mergeUntrusted() (FRB-05 missing-merge guard).
 	dst.Posture = mergePostureUntrusted(dst.Posture, src.Posture, layerName)
+
+	// PushConfig and AggregateConfig are TRUSTED-ONLY (T-32-10).
+	// An untrusted (project/env) layer must not be able to set or redirect the
+	// aggregator CA/key paths or the enrollment paths — those are the org trust root.
+	// Repointing them from a poisoned project repo is a trust-root hijack (elevation
+	// of privilege). We emit a warning only when a low-trust layer actually attempts
+	// to set these blocks, to aid debugging without silently swallowing the attempt.
+	if src.Push != nil {
+		fmt.Fprintf(os.Stderr,
+			"beekeeper: ignoring push config from %s config layer (security: trusted-only)\n",
+			layerName)
+	}
+	if src.Aggregate != nil {
+		fmt.Fprintf(os.Stderr,
+			"beekeeper: ignoring aggregate config from %s config layer (security: trusted-only)\n",
+			layerName)
+	}
+	// dst.Push and dst.Aggregate are NOT updated from the untrusted layer.
 
 	return dst
 }
@@ -993,4 +1021,71 @@ func effectivePostureAction(action string) string {
 		return PostureActionWarn
 	}
 	return action
+}
+
+// mergePushConfig merges src into dst for TRUSTED layers only.
+// src wins per field where non-zero (src-wins-if-nonzero rule).
+// Allocates dst pointer if nil and src is non-nil and non-empty.
+// NEVER called from mergeUntrusted — Push is a trusted-only block (T-32-10).
+func mergePushConfig(dst, src *PushConfig) *PushConfig {
+	if src == nil {
+		return dst
+	}
+	if dst == nil {
+		dst = &PushConfig{}
+	}
+	if src.AggregatorURL != "" {
+		dst.AggregatorURL = src.AggregatorURL
+	}
+	if src.EnrollmentKeyPath != "" {
+		dst.EnrollmentKeyPath = src.EnrollmentKeyPath
+	}
+	if src.EnrollmentCertPath != "" {
+		dst.EnrollmentCertPath = src.EnrollmentCertPath
+	}
+	if src.OrgCACertPath != "" {
+		dst.OrgCACertPath = src.OrgCACertPath
+	}
+	if src.PushEnabled {
+		dst.PushEnabled = true
+	}
+	if src.MaxEnvelopeAgeSec > 0 {
+		dst.MaxEnvelopeAgeSec = src.MaxEnvelopeAgeSec
+	}
+	return dst
+}
+
+// mergeAggregateConfig merges src into dst for TRUSTED layers only.
+// src wins per field where non-zero (src-wins-if-nonzero rule).
+// Allocates dst pointer if nil and src is non-nil and non-empty.
+// NEVER called from mergeUntrusted — Aggregate is a trusted-only block (T-32-10).
+func mergeAggregateConfig(dst, src *AggregateConfig) *AggregateConfig {
+	if src == nil {
+		return dst
+	}
+	if dst == nil {
+		dst = &AggregateConfig{}
+	}
+	if src.CAKeyPath != "" {
+		dst.CAKeyPath = src.CAKeyPath
+	}
+	if src.CACertPath != "" {
+		dst.CACertPath = src.CACertPath
+	}
+	if src.ServingKeyPath != "" {
+		dst.ServingKeyPath = src.ServingKeyPath
+	}
+	if src.ServingCertPath != "" {
+		dst.ServingCertPath = src.ServingCertPath
+	}
+	if src.OrgSigningKeyPath != "" {
+		dst.OrgSigningKeyPath = src.OrgSigningKeyPath
+	}
+	if src.ListenAddr != "" {
+		dst.ListenAddr = src.ListenAddr
+	}
+	if src.EnrolledMachinesPath != "" {
+		dst.EnrolledMachinesPath = src.EnrolledMachinesPath
+	}
+	return dst
 }
