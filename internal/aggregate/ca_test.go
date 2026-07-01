@@ -3,7 +3,9 @@ package aggregate_test
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"os"
 	"path/filepath"
@@ -160,6 +162,87 @@ func TestFingerprintHex(t *testing.T) {
 	// SHA-256 is 32 bytes → colon-separated = 32*2 + 31 colons = 95 chars.
 	if len(fp1a) != 95 {
 		t.Errorf("expected fingerprint length 95, got %d: %q", len(fp1a), fp1a)
+	}
+}
+
+// TestSignCSR verifies that SignCSR issues a valid ClientAuth leaf cert from a CSR,
+// the leaf chains to the CA root, and a corrupted CSR signature is rejected.
+func TestSignCSR(t *testing.T) {
+	dir := t.TempDir()
+
+	// Generate a throwaway CA for this test.
+	caDER, err := aggregate.GenerateCA("Test Org", filepath.Join(dir, "ca.key"), filepath.Join(dir, "ca.crt"))
+	if err != nil {
+		t.Fatalf("GenerateCA: %v", err)
+	}
+	caPriv, _, err := aggregate.LoadCA(filepath.Join(dir, "ca.key"), filepath.Join(dir, "ca.crt"))
+	if err != nil {
+		t.Fatalf("LoadCA: %v", err)
+	}
+
+	// Generate a throwaway machine Ed25519 key.
+	_, machinePriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate machine key: %v", err)
+	}
+
+	// Build a CSR for "machine-test".
+	csrTemplate := &x509.CertificateRequest{
+		Subject: pkix.Name{
+			CommonName:   "machine-test",
+			Organization: []string{"beekeeper-fleet"},
+		},
+	}
+	csrDER, err := x509.CreateCertificateRequest(rand.Reader, csrTemplate, machinePriv)
+	if err != nil {
+		t.Fatalf("CreateCertificateRequest: %v", err)
+	}
+
+	// SignCSR must succeed (365 = machineValidityDays).
+	leafDER, err := aggregate.SignCSR(csrDER, caDER, caPriv, 365)
+	if err != nil {
+		t.Fatalf("SignCSR: %v", err)
+	}
+
+	// Parse the issued leaf.
+	leaf, err := x509.ParseCertificate(leafDER)
+	if err != nil {
+		t.Fatalf("ParseCertificate leaf: %v", err)
+	}
+
+	// CommonName must match the CSR.
+	if leaf.Subject.CommonName != "machine-test" {
+		t.Errorf("leaf CommonName: got %q, want %q", leaf.Subject.CommonName, "machine-test")
+	}
+
+	// Leaf must NOT be a CA.
+	if leaf.IsCA {
+		t.Error("leaf cert must not be a CA")
+	}
+
+	// Leaf must verify against a pool containing only the org CA root with ClientAuth.
+	pool := x509.NewCertPool()
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatalf("ParseCertificate CA: %v", err)
+	}
+	pool.AddCert(caCert)
+	_, err = leaf.Verify(x509.VerifyOptions{
+		Roots:     pool,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	})
+	if err != nil {
+		t.Errorf("leaf does not verify against CA: %v", err)
+	}
+
+	// Negative case: corrupted CSR signature must be rejected.
+	corruptCSR := make([]byte, len(csrDER))
+	copy(corruptCSR, csrDER)
+	// Flip a byte near the end (signature region).
+	corruptCSR[len(corruptCSR)-10] ^= 0xFF
+	_, err = aggregate.SignCSR(corruptCSR, caDER, caPriv, 365)
+	if err == nil {
+		t.Error("SignCSR should reject a CSR with a corrupted signature")
 	}
 }
 
