@@ -242,7 +242,8 @@ func TestSignEnvelopeRoundTrip(t *testing.T) {
 	}
 	pub := priv.Public().(ed25519.PublicKey)
 
-	msg, err := canonicalSigningInput(env)
+	// Recompute the signed bytes using the nonce+issuedAt from the block (Phase 32 fix).
+	msg, err := canonicalSigningInput(env, block.Nonce, block.IssuedAt)
 	if err != nil {
 		t.Fatalf("canonicalSigningInput: %v", err)
 	}
