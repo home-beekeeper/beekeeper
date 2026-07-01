@@ -5,19 +5,23 @@ package aggregate
 // and the server struct used in startAggServer.
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // testCerts holds all crypto material generated for a single test run.
@@ -332,4 +336,250 @@ func TestMutualTLSOrgClientAccepted(t *testing.T) {
 		t.Fatalf("org-CA client must be accepted by mTLS server (T-32-12): %v", err)
 	}
 	resp.Body.Close()
+}
+
+// ---------------------------------------------------------------------------
+// Task 2 tests: CA-cert endpoint, enrollment endpoint, revocation gate
+// ---------------------------------------------------------------------------
+
+// enrollRequest is the JSON body for POST /api/v1/enroll.
+type enrollRequest struct {
+	CSRPEM    string `json:"csr_pem"`
+	MachineID string `json:"machine_id"`
+}
+
+// enrollResponse is the JSON response from POST /api/v1/enroll.
+type enrollResponse struct {
+	CertPEM   string `json:"cert_pem"`
+	CACertPEM string `json:"ca_cert_pem"`
+}
+
+// postEnroll sends a POST /api/v1/enroll to addr with the given token + body.
+// Returns the raw HTTP response.
+func postEnroll(t *testing.T, client *http.Client, addr, token string, body enrollRequest) *http.Response {
+	t.Helper()
+	payload, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("json.Marshal enroll body: %v", err)
+	}
+	req, err := http.NewRequest("POST", "https://"+addr+"/api/v1/enroll", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("http.NewRequest enroll: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/v1/enroll: %v", err)
+	}
+	return resp
+}
+
+// TestGetCACertEndpoint verifies that GET /api/v1/ca.crt returns 200 and
+// a valid PEM-encoded certificate (the org CA cert) with no authentication.
+func TestGetCACertEndpoint(t *testing.T) {
+	tc := newTestCerts(t)
+	addr, _ := startAggServer(t, tc)
+
+	// Unauthenticated client (no client cert): only trusts the server cert.
+	client := buildMTLSClient(t, tc.caCertPEM, nil)
+	resp, err := client.Get("https://" + addr + "/api/v1/ca.crt")
+	if err != nil {
+		t.Fatalf("GET /api/v1/ca.crt: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /api/v1/ca.crt status: got %d, want 200", resp.StatusCode)
+	}
+
+	body, _ := io.ReadAll(resp.Body)
+	block, _ := pem.Decode(body)
+	if block == nil {
+		t.Fatalf("GET /api/v1/ca.crt: body is not valid PEM, got: %q", string(body))
+	}
+	if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+		t.Errorf("GET /api/v1/ca.crt: PEM is not a valid certificate: %v", err)
+	}
+}
+
+// TestEnrollmentEndpointSignsCSR verifies that POST /api/v1/enroll with a valid
+// bearer token and CSR:
+//   - Returns 200 with cert_pem and ca_cert_pem JSON fields.
+//   - The returned leaf cert chains to the org CA.
+//   - The enrolled-machines store gains the machine entry.
+func TestEnrollmentEndpointSignsCSR(t *testing.T) {
+	tc := newTestCerts(t)
+	addr, agg := startAggServer(t, tc)
+
+	machineID := "test-machine-enroll-01"
+	_, csrPEM := generateTestCSR(t, machineID)
+
+	// No-cert client (enrollment is bearer-token auth, not mTLS).
+	client := buildMTLSClient(t, tc.caCertPEM, nil)
+	resp := postEnroll(t, client, addr, tc.cfg.EnrollmentToken, enrollRequest{
+		CSRPEM:    string(csrPEM),
+		MachineID: machineID,
+	})
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("POST /api/v1/enroll: got %d, want 200; body: %q", resp.StatusCode, body)
+	}
+
+	var result enrollResponse
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatalf("decode enroll response: %v", err)
+	}
+	if result.CertPEM == "" {
+		t.Error("enroll response: cert_pem must not be empty")
+	}
+	if result.CACertPEM == "" {
+		t.Error("enroll response: ca_cert_pem must not be empty")
+	}
+
+	// Verify the returned leaf cert chains to the org CA.
+	leafBlock, _ := pem.Decode([]byte(result.CertPEM))
+	if leafBlock == nil {
+		t.Fatal("cert_pem is not valid PEM")
+	}
+	leaf, err := x509.ParseCertificate(leafBlock.Bytes)
+	if err != nil {
+		t.Fatalf("parse leaf cert: %v", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(tc.caCertPEM) {
+		t.Fatal("failed to build org CA pool")
+	}
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots:     pool,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}); err != nil {
+		t.Errorf("leaf cert does not chain to org CA: %v", err)
+	}
+
+	// Verify the store gained the machine entry.
+	m, ok := agg.store.Get(machineID)
+	if !ok {
+		t.Errorf("enrolled-machines store: machine %q not found after enroll", machineID)
+	} else if m.MachineID != machineID {
+		t.Errorf("store machine_id: got %q, want %q", m.MachineID, machineID)
+	}
+}
+
+// TestEnrollWrongTokenRejected verifies that POST /api/v1/enroll with a wrong
+// or absent bearer token returns 401 and leaves the store unchanged.
+func TestEnrollWrongTokenRejected(t *testing.T) {
+	tc := newTestCerts(t)
+	addr, agg := startAggServer(t, tc)
+	client := buildMTLSClient(t, tc.caCertPEM, nil)
+
+	_, csrPEM := generateTestCSR(t, "machine-wrong-token")
+
+	tests := []struct {
+		name  string
+		token string
+	}{
+		{"wrong token", "totally-wrong-token"},
+		{"absent token", ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := postEnroll(t, client, addr, tt.token, enrollRequest{
+				CSRPEM:    string(csrPEM),
+				MachineID: "machine-wrong-token",
+			})
+			defer resp.Body.Close()
+
+			if resp.StatusCode != http.StatusUnauthorized {
+				body, _ := io.ReadAll(resp.Body)
+				t.Errorf("POST /api/v1/enroll with wrong token: got %d, want 401; body: %q",
+					resp.StatusCode, body)
+			}
+			// Store must be untouched.
+			if _, ok := agg.store.Get("machine-wrong-token"); ok {
+				t.Error("store must be unchanged after rejected enrollment (zero state mutation)")
+			}
+		})
+	}
+}
+
+// TestRevokedMachineRejected verifies the ENROLL-05 revocation check:
+//   - An active enrolled machine receives 200 from GET /api/v1/whoami.
+//   - After revocation, the same client cert produces 403 (T-32-13).
+//
+// The TLS handshake still succeeds for the revoked machine (the cert is
+// cryptographically valid); the 403 is an application-layer revocation check.
+func TestRevokedMachineRejected(t *testing.T) {
+	tc := newTestCerts(t)
+	addr, agg := startAggServer(t, tc)
+
+	machineID := "machine-to-revoke"
+	machinePriv, csrPEM := generateTestCSR(t, machineID)
+
+	// Enroll the machine (bearer-token path).
+	client := buildMTLSClient(t, tc.caCertPEM, nil)
+	resp := postEnroll(t, client, addr, tc.cfg.EnrollmentToken, enrollRequest{
+		CSRPEM:    string(csrPEM),
+		MachineID: machineID,
+	})
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("enroll failed: status %d, body %q", resp.StatusCode, body)
+	}
+	var result enrollResponse
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		resp.Body.Close()
+		t.Fatalf("decode enroll response: %v", err)
+	}
+	resp.Body.Close()
+
+	// Build an mTLS client with the newly issued enrollment cert.
+	leafBlock, _ := pem.Decode([]byte(result.CertPEM))
+	if leafBlock == nil {
+		t.Fatal("cert_pem is not valid PEM")
+	}
+	machineCert, err := tls.X509KeyPair(
+		pem.EncodeToMemory(leafBlock),
+		ed25519PrivToPKCS8PEM(t, machinePriv),
+	)
+	if err != nil {
+		t.Fatalf("X509KeyPair for enrolled machine: %v", err)
+	}
+	mtlsClient := buildMTLSClient(t, tc.caCertPEM, &machineCert)
+
+	// Active machine: whoami must return 200.
+	whoamiResp, err := mtlsClient.Get("https://" + addr + "/api/v1/whoami")
+	if err != nil {
+		t.Fatalf("GET /api/v1/whoami (active): %v", err)
+	}
+	whoamiResp.Body.Close()
+	if whoamiResp.StatusCode != http.StatusOK {
+		t.Errorf("active machine: got %d, want 200", whoamiResp.StatusCode)
+	}
+
+	// Revoke the machine directly via the store (same store the handler uses).
+	if err := agg.store.Revoke(machineID, time.Now().UTC()); err != nil {
+		t.Fatalf("store.Revoke: %v", err)
+	}
+
+	// Revoked machine: same client cert, same TLS handshake, but whoami must return 403.
+	revokedResp, err := mtlsClient.Get("https://" + addr + "/api/v1/whoami")
+	if err != nil {
+		t.Fatalf("GET /api/v1/whoami (revoked): %v", err)
+	}
+	defer revokedResp.Body.Close()
+	if revokedResp.StatusCode != http.StatusForbidden {
+		body, _ := io.ReadAll(revokedResp.Body)
+		t.Errorf("revoked machine: got %d, want 403; body: %q", revokedResp.StatusCode, body)
+	}
+	body, _ := io.ReadAll(revokedResp.Body)
+	if !strings.Contains(string(body), "machine revoked") {
+		t.Errorf("revoked machine 403 body %q must contain 'machine revoked'", string(body))
+	}
 }
