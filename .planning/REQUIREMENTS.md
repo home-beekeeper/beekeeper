@@ -28,7 +28,7 @@ Requirements for this milestone. Each maps to exactly one roadmap phase (32–36
 
 ### AGG — Self-Hosted Org Aggregator
 
-- [ ] **AGG-01**: An org can run a self-hosted aggregator via `beekeeper aggregate serve`, a subcommand of the same single binary; no vendor-maintained cloud is required or used.
+- [x] **AGG-01**: An org can run a self-hosted aggregator via `beekeeper aggregate serve`, a subcommand of the same single binary; no vendor-maintained cloud is required or used.
 - [x] **AGG-02**: The aggregator serves over TLS only — mutual TLS using the org CA, where enrollment certs are the client certs; there is no plaintext / `--no-tls` mode.
 - [ ] **AGG-03**: The aggregator verifies each inbound push before accepting it — machine enrollment cert (chains to the org root, not revoked) + Ed25519 envelope signature + nonce freshness against the durable store.
 - [ ] **AGG-04**: The aggregator accumulates fleet-level corroboration across machines via the pure `policy.CorroborateOutcome`, records `source_count`, and re-signs fan-out envelopes with the org key.

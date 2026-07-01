@@ -113,7 +113,7 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 
 ### v1.6.0 "Corpus Flywheel / Team-Enterprise First Responder" (Phases 32–36) — IN PROGRESS
 
-- [ ] **Phase 32: Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate** - Three-key model, org CA + per-machine enrollment certs, aggregator TLS gate, nonce wire-format fix before any transport code
+- [x] **Phase 32: Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate** - Three-key model, org CA + per-machine enrollment certs, aggregator TLS gate, nonce wire-format fix before any transport code (completed 2026-07-01)
 - [ ] **Phase 33: Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate** - Signed push, aggregator verify + fleet corroboration, per-machine rate-limiting, aggregator-side action_hint string check + fuzz gate
 - [ ] **Phase 34: Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot** - SSE fan-out, org re-sign per machine, bounded worker pool, signed offline catch-up state snapshot
 - [ ] **Phase 35: Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring** - Four-step containment arm, durable bbolt nonce store, independent corroboration, receiver fuzz gate, FRB-05 overlay wiring
@@ -132,13 +132,13 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
   4. A machine whose enrollment cert has been revoked is rejected by the aggregator on subsequent pushes
   5. `corpus.canonicalSigningInput` includes `nonce` and `issued_at`; canonical-input stability tests pass and this breaking wire-format change is committed before any push integration test file is written
 
-**Plans**: 4/5 plans executed
+**Plans**: 5/5 plans complete
 
 - [x] 32-01-PLAN.md — PUSH-01: nonce+issued_at into canonicalSigningInput, schema bump 1.0→1.1, folded IPv6 normalize fix (Wave 1)
 - [x] 32-02-PLAN.md — ENROLL-01/04: aggregator PKI core (CA bootstrap, SignCSR, fingerprint, enrolled-machines store + revoked-set), runtime-only keys (Wave 1)
 - [x] 32-03-PLAN.md — ENROLL-02/03: per-machine enrollment key + CSR, three-key zero-overlap, VerifyEnvelopeSignature, Push/Aggregate config surface (Wave 2)
 - [x] 32-04-PLAN.md — AGG-02/ENROLL-05: aggregator mutual-TLS server + TLS-required gate (no plaintext/--no-tls), enrollment endpoint, revocation 403 (Wave 2)
-- [ ] 32-05-PLAN.md — AGG-01: `beekeeper aggregate` (init/serve/revoke) + `beekeeper enroll` (fingerprint pin + mandatory typed confirm, no --skip-verification) (Wave 3)
+- [x] 32-05-PLAN.md — AGG-01: `beekeeper aggregate` (init/serve/revoke) + `beekeeper enroll` (fingerprint pin + mandatory typed confirm, no --skip-verification) (Wave 3)
 
 ### Phase 33: Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate
 
@@ -256,7 +256,7 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 | 29. Layer 3 Scoped Override + Per-Rule Severity | v1.5.0 | 2/2 | Complete | 2026-06-21 |
 | 30. Docs, Home Page & Boundary Statements | v1.5.0 | 1/1 | Complete | 2026-06-22 |
 | 31. Test, Coverage & E2E + CI Matrix (Gate 2 after) | v1.5.0 | 1/1 | Complete — **Gate 2 PASSED** (maintainer-signed v1.1.0 tag) | 2026-06-22 |
-| 32. Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | v1.6.0 | 4/5 | In Progress|  |
+| 32. Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | v1.6.0 | 5/5 | Complete   | 2026-07-01 |
 | 33. Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | v1.6.0 | 0/TBD | Not started | - |
 | 34. Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | v1.6.0 | 0/TBD | Not started | - |
 | 35. Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | v1.6.0 | 0/TBD | Not started | - |
