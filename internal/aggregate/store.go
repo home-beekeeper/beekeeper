@@ -1,0 +1,165 @@
+package aggregate
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/home-beekeeper/beekeeper/internal/platform"
+)
+
+// EnrolledMachine represents a machine that has been enrolled into the org fleet.
+// It is stored in enrolled-machines.json and keyed by MachineID.
+type EnrolledMachine struct {
+	// MachineID is the stable identity string for the machine (e.g. the
+	// CommonName from the machine's enrollment certificate).
+	MachineID string `json:"machine_id"`
+
+	// PublicKeyHex is the hex-encoded Ed25519 public key for this machine's
+	// enrollment/push keypair.
+	PublicKeyHex string `json:"public_key_hex"`
+
+	// Label is a human-readable name for the machine, set by the operator.
+	Label string `json:"label"`
+
+	// EnrolledAt is when the machine was enrolled.
+	EnrolledAt time.Time `json:"enrolled_at"`
+
+	// RevokedAt is non-nil if the machine's enrollment has been revoked.
+	// A nil value means the machine is active. Set by Revoke; persisted across restarts.
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+}
+
+// Store is the enrolled-machines registry. It maintains an in-memory map keyed
+// by MachineID and persists to a JSON file (enrolled-machines.json) on mutation.
+//
+// IsRevoked is O(1) via RLock + map lookup. Save is O(n log n) due to stable-sort.
+// Concurrent reads are safe; writes (Add, Revoke, Save) serialize via mu.
+type Store struct {
+	mu       sync.RWMutex
+	machines map[string]EnrolledMachine
+	path     string
+}
+
+// LoadStore loads the enrolled-machines registry from path. If the file does not
+// exist, LoadStore returns an empty, usable store (no error) — the store is created
+// on the first Save/Add/Revoke call.
+//
+// path is typically <StateDir>/aggregate/enrolled-machines.json.
+func LoadStore(path string) (*Store, error) {
+	s := &Store{
+		machines: make(map[string]EnrolledMachine),
+		path:     path,
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			// Absent file is normal at first run — return an empty store.
+			return s, nil
+		}
+		return nil, fmt.Errorf("aggregate: LoadStore: read %q: %w", path, err)
+	}
+
+	var machines []EnrolledMachine
+	if err := json.Unmarshal(data, &machines); err != nil {
+		return nil, fmt.Errorf("aggregate: LoadStore: parse %q: %w", path, err)
+	}
+	for _, m := range machines {
+		s.machines[m.MachineID] = m
+	}
+
+	return s, nil
+}
+
+// Save marshals the store to the JSON file at s.path as a stable-ordered array
+// (sorted by MachineID). The file is written owner-only (0600) so only the
+// aggregator process can read the revocation state (T-32-06).
+func (s *Store) Save() error {
+	// Collect and sort machine IDs under lock for a consistent snapshot.
+	s.mu.Lock()
+	ids := make([]string, 0, len(s.machines))
+	for id := range s.machines {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	machines := make([]EnrolledMachine, 0, len(ids))
+	for _, id := range ids {
+		machines = append(machines, s.machines[id])
+	}
+	s.mu.Unlock()
+
+	// Marshal and write outside the lock (I/O should not hold the mutex).
+	data, err := json.Marshal(machines)
+	if err != nil {
+		return fmt.Errorf("aggregate: Save: marshal enrolled machines: %w", err)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return fmt.Errorf("aggregate: Save: create store directory: %w", err)
+	}
+
+	// Owner-only write, mirroring corpus.LoadOrCreateSigningKey (T-32-06).
+	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("aggregate: Save: open %q: %w", s.path, err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("aggregate: Save: write enrolled machines: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("aggregate: Save: close enrolled machines file: %w", err)
+	}
+	return platform.SetOwnerOnly(s.path)
+}
+
+// Add inserts a machine into the registry and persists via Save. If a machine with
+// the same MachineID already exists, it is overwritten.
+func (s *Store) Add(m EnrolledMachine) error {
+	s.mu.Lock()
+	s.machines[m.MachineID] = m
+	s.mu.Unlock()
+	return s.Save()
+}
+
+// Get returns the EnrolledMachine for the given ID. The second return value is false
+// if the machine is not in the registry.
+func (s *Store) Get(id string) (EnrolledMachine, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	m, ok := s.machines[id]
+	return m, ok
+}
+
+// Revoke marks a machine as revoked at the given time and persists the change.
+// Returns an error if the machine is not in the registry (fail-closed; cannot revoke
+// a machine that was never enrolled).
+func (s *Store) Revoke(id string, at time.Time) error {
+	s.mu.Lock()
+	m, ok := s.machines[id]
+	if !ok {
+		s.mu.Unlock()
+		return fmt.Errorf("aggregate: Revoke: machine %q not found in registry", id)
+	}
+	m.RevokedAt = &at
+	s.machines[id] = m
+	s.mu.Unlock()
+	return s.Save()
+}
+
+// IsRevoked reports whether the machine with the given ID is known AND has been
+// revoked (RevokedAt != nil). Unknown machines return false — mTLS certificate chain
+// verification is the primary gate; the revoked-set is the secondary check (ENROLL-05).
+//
+// IsRevoked is safe for concurrent use (acquires RLock).
+func (s *Store) IsRevoked(id string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	m, ok := s.machines[id]
+	return ok && m.RevokedAt != nil
+}
