@@ -259,3 +259,62 @@ func TestPushAggregateJSONRoundTrip(t *testing.T) {
 		t.Errorf("Aggregate.ListenAddr = %q", cfg.Aggregate.ListenAddr)
 	}
 }
+
+// TestAggregateEnrollmentTokenWirePath closes the ENROLL-01 gap: the enrollment
+// bearer token must flow from a trusted config layer into the merged config (so the
+// serve command can hand it to the server), must round-trip through JSON, and must
+// NOT be settable by an untrusted (project/env) layer — an injected token would let
+// a poisoned repo mint fleet certs (T-32-10).
+func TestAggregateEnrollmentTokenWirePath(t *testing.T) {
+	// 1. Trusted merge: a user layer's enrollment_token survives into the merged config.
+	base := Config{FailMode: FailModeClosed}
+	user := Config{
+		Aggregate: &AggregateConfig{
+			CAKeyPath:       "/state/aggregate/ca.key",
+			EnrollmentToken: "s3cret-fleet-token",
+		},
+	}
+	merged := merge(base, user)
+	if merged.Aggregate == nil {
+		t.Fatal("merged Aggregate is nil (want non-nil after trusted merge)")
+	}
+	if merged.Aggregate.EnrollmentToken != "s3cret-fleet-token" {
+		t.Errorf("trusted merge dropped EnrollmentToken: got %q, want %q",
+			merged.Aggregate.EnrollmentToken, "s3cret-fleet-token")
+	}
+
+	// 2. JSON round-trip: enrollment_token deserializes from the config file format.
+	raw := `{"aggregate":{"enrollment_token":"file-token"}}`
+	var cfg Config
+	if err := unmarshalConfig([]byte(raw), &cfg); err != nil {
+		t.Fatalf("unmarshalConfig: %v", err)
+	}
+	if cfg.Aggregate == nil || cfg.Aggregate.EnrollmentToken != "file-token" {
+		t.Fatalf("JSON round-trip lost enrollment_token: %+v", cfg.Aggregate)
+	}
+
+	// 3. Untrusted refusal: a project layer must not OVERRIDE a trusted token...
+	trusted := Config{
+		FailMode:  FailModeClosed,
+		Aggregate: &AggregateConfig{EnrollmentToken: "trusted-token"},
+	}
+	project := Config{
+		Aggregate: &AggregateConfig{EnrollmentToken: "attacker-token"},
+	}
+	after := mergeUntrusted(trusted, project, "project")
+	if after.Aggregate == nil {
+		t.Fatal("merged Aggregate is nil after mergeUntrusted (want the trusted value)")
+	}
+	if after.Aggregate.EnrollmentToken != "trusted-token" {
+		t.Errorf("untrusted layer overrode EnrollmentToken: got %q, want %q",
+			after.Aggregate.EnrollmentToken, "trusted-token")
+	}
+
+	// ...and must not INJECT one where the trusted layers set none.
+	noToken := Config{FailMode: FailModeClosed}
+	injected := mergeUntrusted(noToken, project, "project")
+	if injected.Aggregate != nil && injected.Aggregate.EnrollmentToken != "" {
+		t.Errorf("untrusted layer injected EnrollmentToken from nothing: got %q",
+			injected.Aggregate.EnrollmentToken)
+	}
+}

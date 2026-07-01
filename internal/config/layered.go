@@ -1087,5 +1087,8 @@ func mergeAggregateConfig(dst, src *AggregateConfig) *AggregateConfig {
 	if src.EnrolledMachinesPath != "" {
 		dst.EnrolledMachinesPath = src.EnrolledMachinesPath
 	}
+	if src.EnrollmentToken != "" {
+		dst.EnrollmentToken = src.EnrollmentToken
+	}
 	return dst
 }

@@ -661,6 +661,13 @@ type AggregateConfig struct {
 	// EnrolledMachinesPath is the path to the enrolled-machines.json registry.
 	// Default: <StateDir>/aggregate/enrolled-machines.json (resolved by CLI).
 	EnrolledMachinesPath string `json:"enrolled_machines_path,omitempty"`
+
+	// EnrollmentToken is the shared bearer token a machine must present at
+	// POST /api/v1/enroll for the aggregator to sign its CSR (ENROLL-01). Empty
+	// means enrollment is closed (handleEnroll returns 503). TRUSTED-ONLY: like
+	// every AggregateConfig field, an untrusted layer cannot set it (T-32-10) — an
+	// injected token from a poisoned repo would let an attacker mint fleet certs.
+	EnrollmentToken string `json:"enrollment_token,omitempty"`
 }
 
 // Config is the user-level Beekeeper configuration.

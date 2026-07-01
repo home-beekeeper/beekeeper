@@ -180,6 +180,12 @@ Default listen address: 0.0.0.0:4100 (configurable via --listen or aggregate.lis
 				if cfg.Aggregate.EnrolledMachinesPath != "" {
 					aggCfg.EnrolledMachinesPath = cfg.Aggregate.EnrolledMachinesPath
 				}
+				// ENROLL-01: propagate the enrollment bearer token so handleEnroll
+				// can authenticate CSR requests. Without this, cfg.EnrollmentToken
+				// is "" at the server and every enroll returns 503 (endpoint closed).
+				if cfg.Aggregate.EnrollmentToken != "" {
+					aggCfg.EnrollmentToken = cfg.Aggregate.EnrollmentToken
+				}
 				// Listen address: --listen flag overrides config (flag already parsed).
 				if listenAddr == "" && cfg.Aggregate.ListenAddr != "" {
 					aggCfg.ListenAddr = cfg.Aggregate.ListenAddr
