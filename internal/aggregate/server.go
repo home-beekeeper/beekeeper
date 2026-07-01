@@ -3,28 +3,85 @@ package aggregate
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/subtle"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
+	"os"
+	"strings"
+	"time"
 )
 
 // server holds the shared state for the aggregator HTTP handlers.
+// It is constructed once in Start and referenced by all handler closures.
 type server struct {
 	cfg       Config
-	caCertPEM []byte         // raw PEM of the org CA cert, served at GET /api/v1/ca.crt
-	caCertDER []byte         // DER bytes of the org CA cert, used by SignCSR
+	caCertPEM []byte            // raw PEM of the org CA cert; served at GET /api/v1/ca.crt
+	caCertDER []byte            // DER bytes of the org CA cert; used by SignCSR
 	caPriv    ed25519.PrivateKey // org CA private key for CSR signing
-	store     *Store         // enrolled-machines registry (thread-safe)
+	store     *Store            // enrolled-machines registry (thread-safe)
 }
 
 // loadTLSConfig reads the serving cert, key, and CA cert from the paths in cfg
-// and returns a configured *tls.Config. If any path is empty, missing, or
-// unparseable, it returns an error whose text contains "TLS configuration
-// required" — the caller (Start) must return this error before binding any port
-// (AGG-02: no plaintext listener; no --no-tls fallback).
+// and returns a configured *tls.Config. If any required path is empty, missing,
+// or unparseable, it returns an error whose text contains
+// "TLS configuration required" — Start must return this error before calling
+// net.Listen (AGG-02: no plaintext listener; no --no-tls fallback).
+//
+// The serving key is stored on disk as raw 64-byte Ed25519 bytes (written by
+// writeOwnerOnlyKey in ca.go). loadTLSConfig converts it to PKCS#8 PEM before
+// passing it to buildTLSConfig / tls.X509KeyPair.
 func loadTLSConfig(cfg Config) (*tls.Config, error) {
-	// TODO(32-04 GREEN): implement
-	return nil, fmt.Errorf("not implemented")
+	certPath := cfg.effectiveServingCertPath()
+	keyPath := cfg.effectiveServingKeyPath()
+
+	if certPath == "" || keyPath == "" {
+		return nil, fmt.Errorf(
+			"TLS configuration required: serving cert path (%q) and key path (%q) must both "+
+				"be set; run 'beekeeper aggregate init' to generate them",
+			certPath, keyPath)
+	}
+	if cfg.CACertPath == "" {
+		return nil, fmt.Errorf(
+			"TLS configuration required: CA cert path must be set; run 'beekeeper aggregate init'")
+	}
+
+	caCertPEM, err := os.ReadFile(cfg.CACertPath)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"TLS configuration required: read CA cert %q: %w", cfg.CACertPath, err)
+	}
+
+	servingCertPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"TLS configuration required: read serving cert %q: %w", certPath, err)
+	}
+
+	// Serving key is stored as raw Ed25519 bytes by writeOwnerOnlyKey (ca.go).
+	// Convert to PKCS#8 PEM so tls.X509KeyPair can load it.
+	rawKey, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, fmt.Errorf(
+			"TLS configuration required: read serving key %q: %w", keyPath, err)
+	}
+	if len(rawKey) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf(
+			"TLS configuration required: serving key %q is %d bytes, want %d (Ed25519 private key size)",
+			keyPath, len(rawKey), ed25519.PrivateKeySize)
+	}
+	pkcs8DER, err := x509.MarshalPKCS8PrivateKey(ed25519.PrivateKey(rawKey))
+	if err != nil {
+		return nil, fmt.Errorf(
+			"TLS configuration required: marshal serving key to PKCS#8: %w", err)
+	}
+	servingKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8DER})
+
+	return buildTLSConfig(caCertPEM, servingCertPEM, servingKeyPEM)
 }
 
 // buildTLSConfig constructs an mTLS *tls.Config from PEM-encoded CA cert,
@@ -34,59 +91,265 @@ func loadTLSConfig(cfg Config) (*tls.Config, error) {
 //   - TLS 1.3 minimum (MinVersion = tls.VersionTLS13)
 //   - Client cert verification against the org CA pool when a cert is presented
 //     (ClientAuth = tls.VerifyClientCertIfGiven)
-//   - InsecureSkipVerify = false
+//   - InsecureSkipVerify = false (never set)
 //
-// VerifyClientCertIfGiven (not RequireAndVerifyClientCert) allows pre-enrollment
-// machines (no cert yet) to reach GET /api/v1/ca.crt and POST /api/v1/enroll via
-// bearer-token auth. requireClientCert middleware enforces the cert requirement on
-// protected routes (phase-32 /whoami; phase-33 push routes).
+// VerifyClientCertIfGiven (rather than RequireAndVerifyClientCert) allows
+// pre-enrollment machines (no cert yet) to reach the unauthenticated
+// GET /api/v1/ca.crt and the bearer-auth POST /api/v1/enroll routes, while
+// still requiring that any presented cert chains to the org CA. Protected
+// routes (GET /api/v1/whoami; phase-33 push) are further gated by
+// requireClientCert middleware.
 func buildTLSConfig(caCertPEM, servingCertPEM, servingKeyPEM []byte) (*tls.Config, error) {
-	// TODO(32-04 GREEN): implement
-	return &tls.Config{}, nil
+	cert, err := tls.X509KeyPair(servingCertPEM, servingKeyPEM)
+	if err != nil {
+		return nil, fmt.Errorf("aggregate: load serving cert/key pair: %w", err)
+	}
+
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caCertPEM) {
+		return nil, fmt.Errorf("aggregate: ClientCAs pool: no valid PEM certificates found in CA cert")
+	}
+
+	return &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		ClientAuth:   tls.VerifyClientCertIfGiven,
+		ClientCAs:    pool,
+		MinVersion:   tls.VersionTLS13,
+		// InsecureSkipVerify is false by default — never set it here (T-32-12).
+	}, nil
 }
 
-// Start is the aggregator entry point. It applies the TLS-required gate (AGG-02)
-// FIRST — returning an error without binding any port if the serving cert or key
-// is missing or invalid — then loads the org CA, enrolled-machine store, and starts
-// the HTTPS server.
+// Start is the aggregator main entry point.
 //
-// Start blocks until ctx is cancelled, then shuts down gracefully.
-// ListenAndServeTLS is the ONLY serve call; there is no plaintext serve path.
+// It enforces the TLS-required gate (AGG-02) FIRST — returning an error without
+// binding any port if the serving cert, key, or CA cert is missing or invalid —
+// then loads the org CA, the enrolled-machine store, builds the HTTP mux, and
+// serves over TLS until ctx is cancelled.
+//
+// ListenAndServeTLS("", "") is the ONLY serve call in this file.
+// There is no http.ListenAndServe (plaintext) call anywhere in this package.
 func Start(ctx context.Context, cfg Config) error {
-	// TLS-required gate: loadTLSConfig is called before any net.Listen.
+	// TLS-required gate: load and validate the TLS material BEFORE any net.Listen.
+	// If this returns an error, Start returns immediately without binding a port.
 	tlsCfg, err := loadTLSConfig(cfg)
 	if err != nil {
 		return err
 	}
-	_ = tlsCfg
-	// TODO(32-04 GREEN): load CA, store, build mux, serve
-	return fmt.Errorf("not implemented")
+
+	// Load the org CA for CSR signing at /api/v1/enroll.
+	caPriv, caCertDER, err := LoadCA(cfg.CAKeyPath, cfg.CACertPath)
+	if err != nil {
+		return fmt.Errorf("aggregate: load CA: %w", err)
+	}
+
+	// Read the CA cert PEM for the GET /api/v1/ca.crt endpoint.
+	caCertPEM, err := os.ReadFile(cfg.CACertPath)
+	if err != nil {
+		return fmt.Errorf("aggregate: read CA cert PEM for handler: %w", err)
+	}
+
+	// Load (or create empty) enrolled-machines store for revocation checks.
+	store, err := LoadStore(cfg.EnrolledMachinesPath)
+	if err != nil {
+		return fmt.Errorf("aggregate: load enrolled-machines store: %w", err)
+	}
+
+	s := &server{
+		cfg:       cfg,
+		caCertPEM: caCertPEM,
+		caCertDER: caCertDER,
+		caPriv:    caPriv,
+		store:     store,
+	}
+
+	mux := http.NewServeMux()
+	// Unauthenticated: pre-enrollment machines fetch the CA cert for fingerprint check.
+	mux.HandleFunc("GET /api/v1/ca.crt", s.handleGetCACert)
+	// Bearer-token auth: processes CSR + returns issued cert (no client cert needed yet).
+	mux.HandleFunc("POST /api/v1/enroll", s.handleEnroll)
+	// mTLS required: enrolled machine status + revocation check (ENROLL-05).
+	mux.HandleFunc("GET /api/v1/whoami", requireClientCert(s.handleWhoami))
+
+	srv := &http.Server{
+		Addr:      cfg.effectiveListenAddr(),
+		Handler:   mux,
+		TLSConfig: tlsCfg,
+	}
+
+	// Wire context cancellation to graceful shutdown.
+	go func() {
+		<-ctx.Done()
+		_ = srv.Shutdown(context.Background())
+	}()
+
+	// ListenAndServeTLS with empty cert/key string arguments: the serving cert is
+	// already pre-loaded in tlsCfg.Certificates above. This is the ONLY serve call
+	// in this file — there is no http.ListenAndServe (plaintext) call.
+	if err := srv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
+		return fmt.Errorf("aggregate: serve: %w", err)
+	}
+	return nil
 }
 
-// requireClientCert is middleware that enforces the presence of a verified TLS
-// client certificate on protected routes. Routes behind this middleware are the
-// seam that phase-33 push routes reuse.
+// requireClientCert is middleware that enforces a verified TLS client certificate
+// on protected routes (GET /api/v1/whoami; phase-33 push routes).
 //
-// When the server TLS config uses VerifyClientCertIfGiven, clients without a cert
-// can connect. This middleware enforces the requirement at the application layer
-// for those routes.
+// When the server TLS config uses VerifyClientCertIfGiven, a client without a cert
+// is allowed through by the TLS layer, reaching the handler with
+// r.TLS.VerifiedChains == nil. This middleware rejects such requests with 401.
+// Clients that presented an invalid cert are rejected at the TLS handshake before
+// reaching this middleware.
 func requireClientCert(next http.HandlerFunc) http.HandlerFunc {
-	// TODO(32-04 GREEN): implement — currently passes through (wrong behavior)
-	return next
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = fmt.Fprint(w, `{"error":"client certificate required"}`)
+			return
+		}
+		next(w, r)
+	}
 }
 
-// handleGetCACert serves the org CA certificate PEM (unauthenticated).
+// handleGetCACert serves the org CA certificate PEM with no authentication.
+// An enrolling machine fetches this first to verify the CA fingerprint against
+// the value the org admin distributed out-of-band, before submitting its CSR.
 func (s *server) handleGetCACert(w http.ResponseWriter, _ *http.Request) {
-	http.Error(w, "not implemented", http.StatusNotImplemented)
+	w.Header().Set("Content-Type", "application/x-pem-file")
+	_, _ = w.Write(s.caCertPEM)
 }
 
-// handleEnroll signs a CSR with the org CA (bearer-token auth required).
-func (s *server) handleEnroll(w http.ResponseWriter, _ *http.Request) {
-	http.Error(w, "not implemented", http.StatusNotImplemented)
+// handleEnroll signs a CSR submitted by an enrolling machine, records the machine
+// in the enrolled-machines store, and returns the issued leaf cert + CA cert PEM.
+//
+// Authentication: Authorization: Bearer <cfg.EnrollmentToken> (constant-time compare).
+// A wrong or absent token returns 401 with zero state mutation (fail-closed, T-32-14).
+//
+// Request body (JSON): {"csr_pem": "...", "machine_id": "..."}
+// Response body (JSON): {"cert_pem": "...", "ca_cert_pem": "..."}
+func (s *server) handleEnroll(w http.ResponseWriter, r *http.Request) {
+	// Fail-closed if no enrollment token is configured (operator misconfiguration).
+	if s.cfg.EnrollmentToken == "" {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = fmt.Fprint(w, `{"error":"enrollment not configured on this aggregator"}`)
+		return
+	}
+
+	// Bearer-token authentication (constant-time compare to prevent timing side-channels).
+	authHdr := r.Header.Get("Authorization")
+	providedToken := ""
+	if strings.HasPrefix(authHdr, "Bearer ") {
+		providedToken = authHdr[len("Bearer "):]
+	}
+	if subtle.ConstantTimeCompare([]byte(providedToken), []byte(s.cfg.EnrollmentToken)) != 1 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = fmt.Fprint(w, `{"error":"unauthorized"}`)
+		return
+	}
+
+	// Parse the enrollment request body.
+	var req struct {
+		CSRPEM    string `json:"csr_pem"`
+		MachineID string `json:"machine_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprintf(w, `{"error":"invalid request body"}`)
+		return
+	}
+
+	// PEM-decode the CSR.
+	block, _ := pem.Decode([]byte(req.CSRPEM))
+	if block == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprint(w, `{"error":"csr_pem: no valid PEM block found"}`)
+		return
+	}
+
+	// Parse the CSR (needed for machine ID fallback and public key hex).
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = fmt.Fprint(w, `{"error":"csr_pem: invalid certificate request"}`)
+		return
+	}
+
+	// Sign the CSR with the org CA (fail-closed on error).
+	leafDER, err := SignCSR(block.Bytes, s.caCertDER, s.caPriv, machineValidityDays)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = fmt.Fprint(w, `{"error":"CSR signing failed"}`)
+		return
+	}
+	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
+
+	// Determine the machine ID: body field takes precedence; fall back to CSR CommonName.
+	machineID := req.MachineID
+	if machineID == "" {
+		machineID = csr.Subject.CommonName
+	}
+
+	// Hex-encode the CSR public key for the store record.
+	pubKeyHex := ""
+	if pubDER, err := x509.MarshalPKIXPublicKey(csr.PublicKey); err == nil {
+		pubKeyHex = hex.EncodeToString(pubDER)
+	}
+
+	// Record the enrollment in the store (fail-closed: error → 500, no partial state).
+	if err := s.store.Add(EnrolledMachine{
+		MachineID:    machineID,
+		PublicKeyHex: pubKeyHex,
+		EnrolledAt:   time.Now().UTC(),
+	}); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = fmt.Fprint(w, `{"error":"store write failed"}`)
+		return
+	}
+
+	// Respond with the issued leaf cert and the CA cert (so the machine can pin them).
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		CertPEM   string `json:"cert_pem"`
+		CACertPEM string `json:"ca_cert_pem"`
+	}{
+		CertPEM:   string(leafPEM),
+		CACertPEM: string(s.caCertPEM),
+	})
 }
 
 // handleWhoami reports the authenticated machine's enrollment status.
-// Always wrapped with requireClientCert.
-func (s *server) handleWhoami(w http.ResponseWriter, _ *http.Request) {
-	http.Error(w, "not implemented", http.StatusNotImplemented)
+// requireClientCert middleware guarantees r.TLS.VerifiedChains is non-empty before
+// this handler is called.
+//
+// If the machine's CommonName appears in the revoked-set (ENROLL-05), returns 403.
+// Otherwise returns 200 with the machine ID and "active" status.
+func (s *server) handleWhoami(w http.ResponseWriter, r *http.Request) {
+	// CommonName from the verified client certificate is the machine identity.
+	cn := r.TLS.VerifiedChains[0][0].Subject.CommonName
+
+	// Revocation check (ENROLL-05): cert still chains to the CA (mTLS passed) but
+	// the machine may have been revoked after it enrolled. Fail-closed: if the store
+	// reports revoked, return 403 regardless of cert validity.
+	if s.store.IsRevoked(cn) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, `{"error":"machine revoked"}`)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		MachineID string `json:"machine_id"`
+		Status    string `json:"status"`
+	}{
+		MachineID: cn,
+		Status:    "active",
+	})
 }

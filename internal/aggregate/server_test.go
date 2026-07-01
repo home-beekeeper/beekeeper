@@ -280,9 +280,23 @@ func TestMutualTLSWrongCAClientRejected(t *testing.T) {
 		t.Fatalf("X509KeyPair (foreign): %v", err)
 	}
 
-	// Client trusts the org CA (for server cert), but presents a foreign-CA cert.
-	// The server must reject this at the TLS handshake (foreign cert not in ClientCAs).
-	client := buildMTLSClient(t, tc.caCertPEM, &foreignClientCert)
+	// Client trusts the org CA (for server cert) but MUST present the foreign-CA cert.
+	// Use GetClientCertificate (not Certificates) to force the client to always send
+	// the cert regardless of the server's acceptable-CA list. Without this, Go's TLS
+	// client silently skips sending the cert (because the foreign CA isn't in the
+	// server's CertificateRequest acceptable-CA list), and VerifyClientCertIfGiven
+	// would see no cert and pass through. GetClientCertificate bypasses that check.
+	orgCAPool := buildOrgCAPool(t, tc)
+	foreignTransport := &http.Transport{
+		TLSClientConfig: &tls.Config{
+			RootCAs:    orgCAPool,
+			MinVersion: tls.VersionTLS13,
+			GetClientCertificate: func(_ *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+				return &foreignClientCert, nil
+			},
+		},
+	}
+	client := &http.Client{Transport: foreignTransport}
 	_, err = client.Get("https://" + addr + "/api/v1/ca.crt")
 	if err == nil {
 		t.Fatal("connection with foreign-CA client cert must be rejected (T-32-12)")
