@@ -140,8 +140,9 @@ func newRootCmd() *cobra.Command {
 		newDiagCmd(),
 		// config set with audit logging.
 		newConfigCmd(),
-		// Phase 32: org PKI bootstrap and aggregator daemon (AGG-01, ENROLL-01).
+		// Phase 32: org PKI bootstrap, aggregator daemon, and machine enrollment (AGG-01, ENROLL-01).
 		newAggregateCmd(),
+		newEnrollCmd(),
 	)
 
 	return root
