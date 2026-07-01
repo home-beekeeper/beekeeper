@@ -17,6 +17,7 @@ import (
 	"github.com/home-beekeeper/beekeeper/internal/audit"
 	"github.com/home-beekeeper/beekeeper/internal/catalog"
 	"github.com/home-beekeeper/beekeeper/internal/corpus"
+	"github.com/home-beekeeper/beekeeper/internal/notify"
 	"github.com/home-beekeeper/beekeeper/internal/quarantine"
 	"github.com/home-beekeeper/beekeeper/internal/sentry"
 	"github.com/home-beekeeper/beekeeper/internal/watch"
@@ -134,7 +135,7 @@ func TestRunCatalogsSyncFirstResponder(t *testing.T) {
 		},
 		TrueLabel:           "malicious",
 		AdjudicationSource:  "catalog_confirmation",
-		CorpusSchemaVersion: "1.0",
+		CorpusSchemaVersion: corpus.CorpusSchemaVersion, // 32-01: track the constant (1.1), not a hardcoded "1.0"
 		PushEnvelope: &corpus.PushEnvelope{
 			Signature: corpus.EnvelopeSignature{
 				PackageOrExtensionID:  "npm:@nrwl/nx-console",
@@ -185,6 +186,11 @@ func TestRunCatalogsSyncFirstResponder(t *testing.T) {
 		// Disable the scan-hit auto-quarantine path so only the corpus path moves
 		// the artifact (prevents double-move with the same package).
 		cfg.Enabled = false
+		// A unit test must never emit a real desktop toast. runCatalogsSync
+		// hardcodes NotifyConfig{Enabled:true} and watch.notifyFn is unexported,
+		// so suppress notifications here at the injection seam (belt-and-suspenders
+		// with the testing.Testing() guard in internal/notify).
+		cfg.NotifyConfig = notify.Config{Enabled: false}
 		return watch.RunFirstResponder(ctx, cfg)
 	}
 
