@@ -180,6 +180,11 @@ Default listen address: 0.0.0.0:4100 (configurable via --listen or aggregate.lis
 				if cfg.Aggregate.EnrolledMachinesPath != "" {
 					aggCfg.EnrolledMachinesPath = cfg.Aggregate.EnrolledMachinesPath
 				}
+				// AGG-05: propagate the org signing key path so Start() can load
+				// (or generate once) the aggregator's org-level Ed25519 signing key.
+				if cfg.Aggregate.OrgSigningKeyPath != "" {
+					aggCfg.OrgSigningKeyPath = cfg.Aggregate.OrgSigningKeyPath
+				}
 				// ENROLL-01: propagate the enrollment bearer token so handleEnroll
 				// can authenticate CSR requests. Without this, cfg.EnrollmentToken
 				// is "" at the server and every enroll returns 503 (endpoint closed).
@@ -206,6 +211,9 @@ Default listen address: 0.0.0.0:4100 (configurable via --listen or aggregate.lis
 			}
 			if aggCfg.EnrolledMachinesPath == "" {
 				aggCfg.EnrolledMachinesPath = filepath.Join(aggDir, "enrolled-machines.json")
+			}
+			if aggCfg.OrgSigningKeyPath == "" {
+				aggCfg.OrgSigningKeyPath = filepath.Join(aggDir, "org-signing.key")
 			}
 
 			effectiveListen := aggCfg.ListenAddr

@@ -14,6 +14,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/home-beekeeper/beekeeper/internal/corpus"
 )
 
 // server holds the shared state for the aggregator HTTP handlers.
@@ -30,6 +32,13 @@ type server struct {
 	fleet       *FleetStore         // fleet-level corroboration (AGG-04)
 	rateLimiter *machineRateLimiter // per-machine token-bucket rate limit (O-2)
 	seenNonces  *seenNonceSet       // in-memory replay defense (O-4)
+
+	// orgSigningKey is the aggregator's org-level Ed25519 signing key, loaded
+	// (or generated once) at Start() from cfg.OrgSigningKeyPath. Used to
+	// re-sign fan-out envelopes (AGG-05) and served (public half only) via
+	// handleOrgKey so enrolled machines can learn the key they will later
+	// verify against.
+	orgSigningKey ed25519.PrivateKey
 }
 
 // loadTLSConfig reads the serving cert, key, and CA cert from the paths in cfg
@@ -160,15 +169,24 @@ func Start(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("aggregate: load enrolled-machines store: %w", err)
 	}
 
+	// Load (or generate once) the aggregator's org-level Ed25519 signing key
+	// (AGG-05, Gap 1/2). Reuses corpus.LoadOrCreateSigningKey directly rather
+	// than reimplementing create-if-absent + owner-only-permissions handling.
+	orgPriv, err := corpus.LoadOrCreateSigningKey(cfg.OrgSigningKeyPath)
+	if err != nil {
+		return fmt.Errorf("aggregate: load org signing key: %w", err)
+	}
+
 	s := &server{
-		cfg:         cfg,
-		caCertPEM:   caCertPEM,
-		caCertDER:   caCertDER,
-		caPriv:      caPriv,
-		store:       store,
-		fleet:       NewFleetStore(),
-		rateLimiter: newMachineRateLimiter(defaultPushRate, defaultPushBurst),
-		seenNonces:  newSeenNonceSet(),
+		cfg:           cfg,
+		caCertPEM:     caCertPEM,
+		caCertDER:     caCertDER,
+		caPriv:        caPriv,
+		store:         store,
+		fleet:         NewFleetStore(),
+		rateLimiter:   newMachineRateLimiter(defaultPushRate, defaultPushBurst),
+		seenNonces:    newSeenNonceSet(),
+		orgSigningKey: orgPriv,
 	}
 
 	mux := http.NewServeMux()
@@ -181,6 +199,9 @@ func Start(ctx context.Context, cfg Config) error {
 	// mTLS required: push-envelope ingestion (AGG-03/AGG-04/AGG-07). No
 	// GET /api/v1/status endpoint is added (O-7, out of scope).
 	mux.HandleFunc("POST /api/v1/push", requireClientCert(s.handlePush))
+	// mTLS required: org public key distribution (AGG-05 Gap 1) — only an
+	// enrolled, non-revoked machine may learn the org public key.
+	mux.HandleFunc("GET /api/v1/org-key", requireClientCert(s.handleOrgKey))
 
 	srv := &http.Server{
 		Addr:      cfg.effectiveListenAddr(),
@@ -363,5 +384,37 @@ func (s *server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 	}{
 		MachineID: cn,
 		Status:    "active",
+	})
+}
+
+// handleOrgKey serves the hex-encoded public half of the aggregator's org
+// signing key to enrolled, non-revoked machines (AGG-05 Gap 1 closure).
+//
+// requireClientCert middleware guarantees r.TLS.VerifiedChains is non-empty
+// before this handler is called; an unauthenticated request never reaches here
+// and is rejected 401 by the middleware.
+//
+// Only the key the aggregator itself loaded from cfg.OrgSigningKeyPath at
+// Start() is ever served — never a client-supplied value (T-34-02).
+func (s *server) handleOrgKey(w http.ResponseWriter, r *http.Request) {
+	// CommonName from the verified client certificate is the machine identity.
+	cn := r.TLS.VerifiedChains[0][0].Subject.CommonName
+
+	// Revocation check (mirrors handleWhoami): a cert may still chain to the CA
+	// (mTLS passed) but the machine may have been revoked after enrollment.
+	if s.store.IsRevoked(cn) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, `{"error":"machine revoked"}`)
+		return
+	}
+
+	orgPub := s.orgSigningKey.Public().(ed25519.PublicKey)
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		OrgPublicKeyHex string `json:"org_public_key_hex"`
+	}{
+		OrgPublicKeyHex: hex.EncodeToString(orgPub),
 	})
 }
