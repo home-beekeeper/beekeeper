@@ -57,7 +57,7 @@ Requirements for this milestone. Each maps to exactly one roadmap phase (32–36
 ### SDEF — Self-Defense & First-Slice Launch Gate
 
 - [ ] **SDEF-01**: The receiver applies a string-equality `action_hint` allowlist (`watch_and_block` only) independent of the Go type system, with a fuzz gate on the receive-side envelope parser as a release gate.
-- [ ] **SDEF-02**: The aggregator applies a string-equality `action_hint` check on ingest (rejecting and mutating zero state on anything other than `watch_and_block`), with a fuzz gate on the inbound-push parser as a release gate.
+- [x] **SDEF-02**: The aggregator applies a string-equality `action_hint` check on ingest (rejecting and mutating zero state on anything other than `watch_and_block`), with a fuzz gate on the inbound-push parser as a release gate.
 - [ ] **SDEF-03**: `auto_purge` / any destructive action remains unrepresentable in a pushable envelope and unacceptable at sender, aggregator, and receiver (the compile-time guard plus both string checks).
 - [ ] **SDEF-04**: A two-machine end-to-end containment proof (machine A confirms → pushes → machine B receives, verifies, scans, arms within seconds) passes as a first-slice release gate, including an aggregator-restart replay-rejection test.
 - [ ] **SDEF-05**: `THREAT-MODEL.md` is updated with the honest time-to-containment framing (faster containment for confirmed incidents within an opted-in fleet; not a broader or more authoritative catalog than OSV) and names the first-slice residual risks (the unsigned overlay is warn-tier; overlay signing deferred).
@@ -112,7 +112,7 @@ Final mapping (roadmapper-confirmed 2026-06-30; ROADMAP.md written). Each requir
 | AGG-03 | Phase 33 | Pending |
 | AGG-04 | Phase 33 | Pending |
 | AGG-07 | Phase 33 | Pending |
-| SDEF-02 | Phase 33 | Pending |
+| SDEF-02 | Phase 33 | Complete |
 | AGG-05 | Phase 34 | Pending |
 | AGG-06 | Phase 34 | Pending |
 | PUSH-04 | Phase 34 | Pending |
