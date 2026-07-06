@@ -1,19 +1,19 @@
 ---
 gsd_state_version: 1.0
 milestone: v1.6.0
-milestone_name: Corpus Flywheel / Team-Enterprise First Responder
+milestone_name: "Corpus Flywheel / Team-Enterprise First Responder"
 current_phase: 34
 current_phase_name: Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot
 status: executing
-stopped_at: Completed 33-05-PLAN.md
-last_updated: "2026-07-06T21:10:34.296Z"
+stopped_at: Completed 34-01-PLAN.md
+last_updated: "2026-07-06T21:50:09.314Z"
 last_activity: 2026-07-06
-last_activity_desc: Phase 33 complete, transitioned to Phase 34
+last_activity_desc: Phase 34 execution started
 progress:
   total_phases: 5
   completed_phases: 2
-  total_plans: 11
-  completed_plans: 11
+  total_plans: 15
+  completed_plans: 12
   percent: 40
 ---
 
@@ -24,16 +24,16 @@ progress:
 See: .planning/PROJECT.md (updated 2026-06-22 -- v1.5.0 milestone close)
 
 **Core value:** A hijacked or off-task agent cannot successfully act on the developer's machine without Beekeeper deciding to permit it.
-**Current focus:** Phase 33 — push-client-aggregator-ingestion-corroboration-action-hint-f
+**Current focus:** Phase 34 — Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot
 
 > ⏸ **v1.1.0 "Pollen" is PARKED, not closed** — paused at the 05-05 maintainer release checkpoint. To resume the release: see `.planning/phases/05-contribution-back-milestone-close/.continue-here.md` and `docs/release-runbook.md`. The four signed-tag releases remain in the "Deferred Items" table below. Do not archive v1.1.0 until the runbook is run + 05-05 Task 3 completes.
 
 ## Current Position
 
-Phase: 34 — Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot
-Plan: Not started
+Phase: 34 (Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot) — EXECUTING
+Plan: 2 of 4
 Status: Ready to execute
-Last activity: 2026-07-06 — Phase 33 complete, transitioned to Phase 34
+Last activity: 2026-07-06 — Phase 34 execution started
 
 ## Phase Summary (v1.6.0 — Corpus Flywheel / Team-Enterprise First Responder)
 
@@ -224,6 +224,9 @@ Recent decisions from Phase 07 (v1.2.0 — Sensitive-Path Runtime Enforcement):
 - [Phase ?]: Phase 33-05: seenNonceSet.SeenThenAdd is a single atomic check-and-add called at the replay-check step, avoiding a TOCTOU race between concurrent requests carrying the same nonce; the fleet-corroboration store remains the only state required to stay untouched on every handlePush rejection path
 - [Phase ?]: Idempotence state lives in <StateDir>/corpus/pushed-clusters.json (flat JSON array of ClusterID strings), not a new CorpusRecord field, because CorpusSchemaVersion is frozen at 1.1 (O-8).
 - [Phase ?]: MarkClusterPushed is called unconditionally after PushNewlyConfirmed (best-effort telemetry, not at-least-once delivery) so a persistently unreachable aggregator does not cause an unbounded per-sync retry storm.
+- [Phase ?]: Phase 34-01: corpus.SignEnvelopeWithIssuer is the single canonical org-aware signer; SignEnvelope delegates to it with issuer local
+- [Phase ?]: Phase 34-01: GET /api/v1/org-key is mTLS-gated + revocation-checked (conservative default matching whoami/push posture)
+- [Phase ?]: Phase 34-01: /api/v1/org-key route prefix locked consistent with existing /api/v1/... routes (Gap 3)
 
 ### Open Research Flags (v1.2.0)
 
@@ -255,6 +258,7 @@ Recent decisions from Phase 07 (v1.2.0 — Sensitive-Path Runtime Enforcement):
 | Phase 33 P04 | 7min | 3 tasks | 4 files |
 | Phase 33 P05 | 35min | 3 tasks | 3 files |
 | Phase 33-push-client-aggregator-ingestion-corroboration-action-hint-f P06 | 35min | 3 tasks | 3 files |
+| Phase 34 P01 | 40min | 3 tasks | 8 files |
 
 ## Deferred Items
 
@@ -310,7 +314,7 @@ Items acknowledged and carried forward:
 
 ## Session Continuity
 
-Last session: 2026-07-06T18:28:35.024Z
+Last session: 2026-07-06T21:50:09.271Z
 
 Last session: 2026-06-25 (RESUMED via /gsd-resume-work → post-v1.5.0 maintenance close-out + a SECURITY ROTATION). Processed the 2026-06-24 `HANDOFF.json` (all 10 docs/web maintenance tasks already shipped via auto-merge PRs to both repos). Maintainer direction: "prep, activate and sign release" then later "rotate now / hold v1.1.2". Actions: **(1) Git reconciled** — ff local main `9ca2f7c`→`95d8b0e`, pruned 7 merged local branches (docs/*, fix/hook-abspath-failclose, ci/branch-ruleset, feat/install-posture-foundation); consumed the stale HANDOFF.json + root `.continue-here.md` (they lived only on the deleted docs branch). **(2) v1.1.2 cut + SSH-signed** at `95d8b0e` (carries hook fail-close fix #23 `855e6bc` + ruleset #8 + docs #24-28); `git tag -v` GOOD sig; **HELD, NOT pushed** (maintainer chose hold). **(3) Local activation** — swapped the live hook binary `%LOCALAPPDATA%/beekeeper/bin/beekeeper.exe` from v1.1.1(`9ca2f7c`)→v1.1.2(`95d8b0e`) (backup `.v1.1.1.bak`); settings.json was already abspath-correct; live block test passes (exit 2, `/.ssh/` deny). The hook fix is now ACTIVE on this machine. (Self-protection BLOCKED an agent read of `%APPDATA%/beekeeper/state.json` — working as designed; the binary under LOCALAPPDATA/bin was NOT protected, swap succeeded.) **(4) Answered: the periodic `beekeeper.exe`** the maintainer saw = the catalog-sync daemon (`catalogs daemon status`: installed, current-user schtasks, hourly `catalogs sync`); benign. **(5) SECURITY FINDING + FIX (PR #29):** investigating the (safe, documented) `beekeeper-self` feed 404 surfaced that the embedded PROD verify key `e09f12f0` (selfkey.go) was the PUBLIC HALF of the committed test private key in `selfcatalog_test.go` → the self-catalog signing key was effectively public (anyone with a repo clone could forge a feed), breaking T-09-12. Latent (no feed ever published → channel only ever degraded safely; did NOT publish a theater feed). ROTATED on branch `fix/self-catalog-key-rotation` (`c49c40a`, off `95d8b0e`) → **PR #29 OPEN**: new maintainer-held prod key `18ecb3f8...` (private key generated via a keygen ceremony, stored OUTSIDE the repo at `C:/Users/Bantu/beekeeper-self-catalog-PRIVATE.key` — MUST be backed up), independent test key `5d5d0314...` (tests verify against `testSelfPubKey`, fixtures re-signed), THREAT-MODEL §6 corrected. Full `go test ./...` green (27 pkgs). Memory written: [[self-catalog-key-rotation]]. **Feed publish DEFERRED** by design — the feed is a single global resource fetched by every binary version; a new-key feed `FailClosed`-bricks all pre-rotation binaries, so ship the rotated key + migrate first. **MAINTAINER NEXT (decisions): (a) merge PR #29** (security rotation; main is protected → required CI); **(b) v1.1.2 push** — push the held tag OR supersede with v1.1.3 cut from main-after-#29-merge (which includes the hook fix `95d8b0e` + the rotation in one release); **(c)** after a release publishes, bump the `@v1.1.1`→`@vNEW` go-install doc pins in BOTH repos (release-runbook every-release checklist) + web badges/changelog; **(d)** enable GitHub immutable-releases / tag-protection; **(e)** optional `beekeeper uninstall` one-shot (product gap). Scratch ceremony tools (NOT committed): `C:/Users/Bantu/{keygen,selfsign}.exe`. No GSD phase work; v1.5.0 remains shipped/archived; v1.1.0 Pollen still PARKED.
 
@@ -349,7 +353,7 @@ Last session: 2026-06-09 (resumed → FINALIZED Phase 16). Restored from HANDOFF
 Last session: 2026-06-07 (resumed) — restored from HANDOFF.json (2026-06-07T11:56). v1.3.0-seed work complete & committed (e1b907b/307fbad/999fa39/95a99e6 + wip e6962e6); tree clean. Proceeding to next action: formalize v1.3.0 milestone.
 
 Last session: 2026-06-06 (resumed)
-Stopped at: Completed 33-05-PLAN.md
+Stopped at: Completed 34-01-PLAN.md
 Resume file: None
 
 ## Operator Next Steps
