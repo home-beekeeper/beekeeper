@@ -39,8 +39,8 @@ Requirements for this milestone. Each maps to exactly one roadmap phase (32–36
 ### PUSH — Signed Push Channel & Durable Replay Defense
 
 - [x] **PUSH-01**: `corpus.canonicalSigningInput` includes `nonce` and `issued_at`, so a captured envelope cannot be replayed with a fresh nonce/timestamp — the breaking wire-format fix, landed BEFORE any transport code.
-- [ ] **PUSH-02**: The push-envelope `signing` block (issuer / signature / issued_at / nonce) is populated on emit for the first time.
-- [ ] **PUSH-03**: A machine pushes a newly-confirmed adjudication to the configured aggregator over TLS; `PushNewlyConfirmed` is a no-op when no aggregator is configured.
+- [x] **PUSH-02**: The push-envelope `signing` block (issuer / signature / issued_at / nonce) is populated on emit for the first time.
+- [x] **PUSH-03**: A machine pushes a newly-confirmed adjudication to the configured aggregator over TLS; `PushNewlyConfirmed` is a no-op when no aggregator is configured.
 - [ ] **PUSH-04**: A receiving machine subscribes to the aggregator via an outbound long-lived SSE stream (NAT-transparent; resumes via `Last-Event-ID`).
 - [ ] **PUSH-05**: Every received push is verified (org signature + `issued_at` freshness) and checked against a durable (bbolt) nonce store that survives aggregator/machine restart, rejecting replays.
 - [ ] **PUSH-06**: With no push channel available, the machine falls back to the existing pull-sync path (`SyncConditional` + local overlay) with unchanged protection.
@@ -107,8 +107,8 @@ Final mapping (roadmapper-confirmed 2026-06-30; ROADMAP.md written). Each requir
 | AGG-01 | Phase 32 | Planned (32-05) |
 | AGG-02 | Phase 32 | Planned (32-04) |
 | PUSH-01 | Phase 32 | Planned (32-01) |
-| PUSH-02 | Phase 33 | Pending |
-| PUSH-03 | Phase 33 | Pending |
+| PUSH-02 | Phase 33 | Complete |
+| PUSH-03 | Phase 33 | Complete |
 | AGG-03 | Phase 33 | Pending |
 | AGG-04 | Phase 33 | Pending |
 | AGG-07 | Phase 33 | Pending |
