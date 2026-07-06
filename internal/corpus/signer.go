@@ -132,18 +132,42 @@ func canonicalSigningInput(env PushEnvelope, nonce, issuedAt string) ([]byte, er
 //
 // The returned SigningBlock.Signature is a lowercase hex Ed25519 signature (128
 // hex chars = 64 bytes).
+//
+// SignEnvelope delegates to SignEnvelopeWithIssuer with issuer "local" — this
+// preserves the exact pre-Phase-34 behavior (Issuer == "local") while routing
+// through the single canonical org-aware signer (Phase 34, AGG-05).
 func SignEnvelope(env PushEnvelope, keyPath string) (SigningBlock, error) {
 	priv, err := LoadOrCreateSigningKey(keyPath)
 	if err != nil {
 		return SigningBlock{}, fmt.Errorf("corpus: SignEnvelope: load signing key: %w", err)
 	}
+	return SignEnvelopeWithIssuer(env, priv, "local")
+}
 
+// SignEnvelopeWithIssuer signs the push envelope with priv and returns a
+// populated SigningBlock whose Issuer field is set to issuer.
+//
+// This is the SINGLE canonical signed-bytes function for local signing
+// (SignEnvelope, issuer "local"), machine-push signing (Phase 33), and
+// org-resign fan-out (internal/aggregate/signer.go, issuer "org") — Don't Hand-
+// Roll: no second copy of canonicalSigningInput may exist anywhere else in this
+// codebase (34-PATTERNS.md, 34-RESEARCH.md).
+//
+// Issuer is informational only and is NOT part of the signed bytes (see
+// canonicalSigningInput) — a SigningBlock produced with issuer "org" is
+// byte-identical in its signed-over bytes to one produced with issuer "local"
+// for the same nonce/issuedAt.
+//
+// A fresh 16-byte CSPRNG nonce and RFC3339 issuedAt are generated on every
+// call, so two successive calls with the same env+priv produce DIFFERENT
+// Nonce values (Phase 32 PUSH-01 replay-prevention invariant, preserved here).
+func SignEnvelopeWithIssuer(env PushEnvelope, priv ed25519.PrivateKey, issuer string) (SigningBlock, error) {
 	// Generate nonce and issuedAt FIRST — they go INTO the signing input (Phase 32
 	// PUSH-01 fix). A captured envelope cannot be replayed with a fresh nonce/timestamp
 	// because both are committed to the signed bytes.
 	nonceBytes := make([]byte, 16)
 	if _, err := rand.Read(nonceBytes); err != nil {
-		return SigningBlock{}, fmt.Errorf("corpus: SignEnvelope: generate nonce: %w", err)
+		return SigningBlock{}, fmt.Errorf("corpus: SignEnvelopeWithIssuer: generate nonce: %w", err)
 	}
 	nonce := hex.EncodeToString(nonceBytes)
 	issuedAt := time.Now().UTC().Format(time.RFC3339)
@@ -151,7 +175,7 @@ func SignEnvelope(env PushEnvelope, keyPath string) (SigningBlock, error) {
 	// Compute the canonical signing input WITH nonce and issuedAt.
 	msg, err := canonicalSigningInput(env, nonce, issuedAt)
 	if err != nil {
-		return SigningBlock{}, fmt.Errorf("corpus: SignEnvelope: marshal signing input: %w", err)
+		return SigningBlock{}, fmt.Errorf("corpus: SignEnvelopeWithIssuer: marshal signing input: %w", err)
 	}
 
 	// Sign with Ed25519 (stdlib; zero new deps).
@@ -160,7 +184,7 @@ func SignEnvelope(env PushEnvelope, keyPath string) (SigningBlock, error) {
 	// Return the block with the SAME nonce+issuedAt that went into the signed bytes
 	// (Pitfall 2: the values in the block must be byte-identical to the signing input).
 	return SigningBlock{
-		Issuer:    "local", // Phase 33 changes this to machine ID on the push path.
+		Issuer:    issuer,
 		Signature: hex.EncodeToString(sig),
 		IssuedAt:  issuedAt,
 		Nonce:     nonce,

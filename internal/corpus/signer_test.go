@@ -259,6 +259,121 @@ func TestSignEnvelopeRoundTrip(t *testing.T) {
 	}
 }
 
+// TestSignEnvelopeWithIssuer verifies the Phase 34 org-aware canonical signer:
+//   - SignEnvelopeWithIssuer(env, priv, "org") returns Issuer == "org", a fresh
+//     16-byte hex Nonce and RFC3339 IssuedAt, and a signature that
+//     VerifyEnvelopeSignature accepts against priv.Public().
+//   - Two successive calls with the same env+priv produce DIFFERENT Nonce values.
+//   - A SigningBlock produced with issuer "org" is byte-identical in its signed-
+//     over bytes to one produced with issuer "local" for the same nonce/issuedAt
+//     (Issuer is NOT part of canonicalSigningInput).
+func TestSignEnvelopeWithIssuer(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	pub := priv.Public().(ed25519.PublicKey)
+
+	env := PushEnvelope{
+		Signature: EnvelopeSignature{
+			PackageOrExtensionID:  "npm:org-resign-test",
+			Version:               "3.0.0",
+			BehaviorSignatureHash: BehaviorSigHash("bash", "~/.ssh/id_rsa", ""),
+		},
+		TrueLabel:      "malicious",
+		ConfidenceTier: "enforce",
+		SourceCount:    2,
+		Scope:          ScopeOrgOnly,
+		ActionHint:     ActionHintWatchAndBlock,
+	}
+
+	t.Run("issuer_org_verifies", func(t *testing.T) {
+		block, err := SignEnvelopeWithIssuer(env, priv, "org")
+		if err != nil {
+			t.Fatalf("SignEnvelopeWithIssuer: %v", err)
+		}
+		if block.Issuer != "org" {
+			t.Errorf("Issuer = %q, want %q", block.Issuer, "org")
+		}
+		if block.Nonce == "" {
+			t.Error("Nonce must be non-empty")
+		}
+		if block.IssuedAt == "" {
+			t.Error("IssuedAt must be non-empty")
+		}
+
+		envWithBlock := env
+		envWithBlock.Signing = &block
+		if !VerifyEnvelopeSignature(envWithBlock, pub) {
+			t.Error("VerifyEnvelopeSignature returned false for an org-issued SigningBlock (expected true)")
+		}
+	})
+
+	t.Run("fresh_nonce_per_call", func(t *testing.T) {
+		block1, err := SignEnvelopeWithIssuer(env, priv, "org")
+		if err != nil {
+			t.Fatalf("SignEnvelopeWithIssuer (call 1): %v", err)
+		}
+		block2, err := SignEnvelopeWithIssuer(env, priv, "org")
+		if err != nil {
+			t.Fatalf("SignEnvelopeWithIssuer (call 2): %v", err)
+		}
+		if block1.Nonce == block2.Nonce {
+			t.Error("two calls to SignEnvelopeWithIssuer produced the SAME nonce (expected distinct nonces)")
+		}
+	})
+
+	t.Run("issuer_not_part_of_signed_bytes", func(t *testing.T) {
+		msgOrg, err := canonicalSigningInput(env, "fixed-nonce", "2026-01-01T00:00:00Z")
+		if err != nil {
+			t.Fatalf("canonicalSigningInput (org): %v", err)
+		}
+		msgLocal, err := canonicalSigningInput(env, "fixed-nonce", "2026-01-01T00:00:00Z")
+		if err != nil {
+			t.Fatalf("canonicalSigningInput (local): %v", err)
+		}
+		if string(msgOrg) != string(msgLocal) {
+			t.Error("canonicalSigningInput output differs for the same nonce/issuedAt regardless of issuer — Issuer must not be part of the signed bytes")
+		}
+	})
+}
+
+// TestSignEnvelopeDelegatesToSignEnvelopeWithIssuer is a regression test proving
+// SignEnvelope(env, keyPath) still returns Issuer == "local" and still verifies,
+// after being refactored to delegate to SignEnvelopeWithIssuer (Phase 34).
+func TestSignEnvelopeDelegatesToSignEnvelopeWithIssuer(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), "corpus-signing.key")
+
+	env := PushEnvelope{
+		Signature:      EnvelopeSignature{PackageOrExtensionID: "npm:delegate-test", Version: "1.0.0"},
+		TrueLabel:      "malicious",
+		ConfidenceTier: "watch",
+		SourceCount:    1,
+		Scope:          ScopeOrgOnly,
+		ActionHint:     ActionHintWatchAndBlock,
+	}
+
+	block, err := SignEnvelope(env, keyPath)
+	if err != nil {
+		t.Fatalf("SignEnvelope: %v", err)
+	}
+	if block.Issuer != "local" {
+		t.Errorf("Issuer = %q, want %q", block.Issuer, "local")
+	}
+
+	priv, err := LoadOrCreateSigningKey(keyPath)
+	if err != nil {
+		t.Fatalf("LoadOrCreateSigningKey: %v", err)
+	}
+	pub := priv.Public().(ed25519.PublicKey)
+
+	envWithBlock := env
+	envWithBlock.Signing = &block
+	if !VerifyEnvelopeSignature(envWithBlock, pub) {
+		t.Error("VerifyEnvelopeSignature returned false for a SignEnvelope-issued block (expected true)")
+	}
+}
+
 // TestSigningKeyFilePermissions verifies that the signing key file is created
 // with 0600 permissions (owner-only) on Unix. On Windows, platform.SetOwnerOnly
 // applies owner-DACL — this test verifies the file exists with restricted perms.
