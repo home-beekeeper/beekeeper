@@ -153,11 +153,11 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
   4. Fleet corroboration (`source_count`) is accumulated by the aggregator via the pure `policy.CorroborateOutcome`; a second machine pushing the same package indicator increments `source_count` in the aggregator's fleet record
   5. A machine exceeding the per-machine token-bucket rate limit receives a 429 response; the limit does not affect other enrolled machines
 
-**Plans**: 2/6 plans executed
+**Plans**: 3/6 plans executed
 
 - [x] 33-01-PLAN.md — Machine-side push client (PushNewlyConfirmed no-op + fail-open + enrollment-key signing) [PUSH-02, PUSH-03] (wave 1)
 - [x] 33-02-PLAN.md — Inbound push parser + FuzzParsePushEnvelope CI release gate [SDEF-02] (wave 1)
-- [ ] 33-03-PLAN.md — Fleet corroboration store (behavior-hash keyed, pure CorroborateOutcome) [AGG-04] (wave 1)
+- [x] 33-03-PLAN.md — Fleet corroboration store (behavior-hash keyed, pure CorroborateOutcome) [AGG-04] (wave 1)
 - [ ] 33-04-PLAN.md — Per-machine rate limiter (1/s burst 5) + golang.org/x/time dep [AGG-04, AGG-07] (wave 1)
 - [ ] 33-05-PLAN.md — Aggregator ingestion handler (POST /api/v1/push: verify→freshness→replay→rate-limit→corroborate) [AGG-03, AGG-07, AGG-04, SDEF-02] (wave 2)
 - [ ] 33-06-PLAN.md — Daemon hook wiring + pushed-clusters idempotence sidecar [PUSH-02, PUSH-03] (wave 2)
@@ -264,7 +264,7 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 | 30. Docs, Home Page & Boundary Statements | v1.5.0 | 1/1 | Complete | 2026-06-22 |
 | 31. Test, Coverage & E2E + CI Matrix (Gate 2 after) | v1.5.0 | 1/1 | Complete — **Gate 2 PASSED** (maintainer-signed v1.1.0 tag) | 2026-06-22 |
 | 32. Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | v1.6.0 | 5/5 | Complete    | 2026-07-01 |
-| 33. Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | v1.6.0 | 2/6 | In Progress|  |
+| 33. Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | v1.6.0 | 3/6 | In Progress|  |
 | 34. Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | v1.6.0 | 0/TBD | Not started | - |
 | 35. Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | v1.6.0 | 0/TBD | Not started | - |
 | 36. End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit | v1.6.0 | 0/TBD | Not started | - |
