@@ -24,6 +24,12 @@ type server struct {
 	caCertDER []byte            // DER bytes of the org CA cert; used by SignCSR
 	caPriv    ed25519.PrivateKey // org CA private key for CSR signing
 	store     *Store            // enrolled-machines registry (thread-safe)
+
+	// Phase 33 push-ingestion state. All three are in-memory only this phase
+	// (Phase 34 adds durable snapshot; Phase 35 adds a durable nonce store).
+	fleet       *FleetStore         // fleet-level corroboration (AGG-04)
+	rateLimiter *machineRateLimiter // per-machine token-bucket rate limit (O-2)
+	seenNonces  *seenNonceSet       // in-memory replay defense (O-4)
 }
 
 // loadTLSConfig reads the serving cert, key, and CA cert from the paths in cfg
@@ -155,11 +161,14 @@ func Start(ctx context.Context, cfg Config) error {
 	}
 
 	s := &server{
-		cfg:       cfg,
-		caCertPEM: caCertPEM,
-		caCertDER: caCertDER,
-		caPriv:    caPriv,
-		store:     store,
+		cfg:         cfg,
+		caCertPEM:   caCertPEM,
+		caCertDER:   caCertDER,
+		caPriv:      caPriv,
+		store:       store,
+		fleet:       NewFleetStore(),
+		rateLimiter: newMachineRateLimiter(defaultPushRate, defaultPushBurst),
+		seenNonces:  newSeenNonceSet(),
 	}
 
 	mux := http.NewServeMux()
@@ -169,6 +178,9 @@ func Start(ctx context.Context, cfg Config) error {
 	mux.HandleFunc("POST /api/v1/enroll", s.handleEnroll)
 	// mTLS required: enrolled machine status + revocation check (ENROLL-05).
 	mux.HandleFunc("GET /api/v1/whoami", requireClientCert(s.handleWhoami))
+	// mTLS required: push-envelope ingestion (AGG-03/AGG-04/AGG-07). No
+	// GET /api/v1/status endpoint is added (O-7, out of scope).
+	mux.HandleFunc("POST /api/v1/push", requireClientCert(s.handlePush))
 
 	srv := &http.Server{
 		Addr:      cfg.effectiveListenAddr(),
