@@ -175,3 +175,75 @@ func postPushEnvelope(ctx context.Context, cfg PushClientConfig, env PushEnvelop
 	}
 	return nil
 }
+
+// postPushEnvelopeFn is the seam PushNewlyConfirmed calls to transmit the
+// signed envelope. Production code always resolves to postPushEnvelope;
+// tests may swap this var to count calls and inspect the transmitted
+// envelope without a live aggregator. Never overridden outside _test.go files.
+var postPushEnvelopeFn = postPushEnvelope
+
+// PushNewlyConfirmed signs a newly confirmed-malicious corpus record's push
+// envelope with the per-machine enrollment key and POSTs it to the org
+// aggregator. It implements the PUSH-02 FAIL-OPEN contract locked in
+// 33-CONTEXT: push is best-effort telemetry, and its outcome must never
+// affect `beekeeper check` or `runCatalogsSync`.
+//
+// Every exit path other than the initial no-op gate returns nil — the
+// function's error return exists only for the logger seam; production
+// callers never see a non-nil error.
+//
+//  1. cfg.AggregatorURL == "" -> nil immediately, zero HTTP calls (PUSH-02).
+//  2. rec.PushEnvelope == nil or rec.TrueLabel != "malicious" -> nil
+//     (only confirmed-malicious envelopes push).
+//  3. Copy the envelope (never mutate the caller's record) and sign it with
+//     cfg.EnrollmentKeyPath — the ENROLLMENT key, never corpus-signing.key
+//     (three-key model). On sign error, log best-effort and return nil.
+//  4. Set block.Issuer from the enrollment cert CommonName AFTER signing
+//     (Issuer is not part of canonicalSigningInput's signed bytes, so this
+//     is safe) and attach env.Signing so all four signing fields are
+//     populated (PUSH-03).
+//  5. POST the envelope via postPushEnvelopeFn. On ANY error, log
+//     best-effort and return nil.
+func PushNewlyConfirmed(ctx context.Context, cfg PushClientConfig, rec CorpusRecord) error {
+	// PUSH-02 no-op gate: no aggregator configured -> zero HTTP calls.
+	if cfg.AggregatorURL == "" {
+		return nil
+	}
+
+	// Defensive gate: only confirmed-malicious records with a built envelope push.
+	if rec.PushEnvelope == nil || rec.TrueLabel != "malicious" {
+		return nil
+	}
+
+	// Copy the envelope — never mutate the caller's record.
+	env := *rec.PushEnvelope
+
+	block, err := SignEnvelope(env, cfg.EnrollmentKeyPath)
+	if err != nil {
+		logPushFailure("sign", err)
+		return nil
+	}
+
+	// Issuer comes from the already-issued enrollment cert CommonName, never
+	// from os.Hostname() (Pitfall 2, T-33-03). Setting it AFTER signing is
+	// safe: Issuer is not part of canonicalSigningInput's signed bytes.
+	block.Issuer = mustReadCertCommonName(cfg.EnrollmentCertPath)
+	env.Signing = &block
+
+	if err := postPushEnvelopeFn(ctx, cfg, env); err != nil {
+		logPushFailure("post", err)
+		return nil
+	}
+
+	return nil
+}
+
+// logPushFailure is a best-effort logger seam for push failures. Push is
+// fail-open telemetry (PUSH-02): a push failure is logged here for operator
+// visibility but MUST NOT propagate as an error to any caller of
+// PushNewlyConfirmed. Structurally isolating this call keeps a future
+// contributor from wiring a push failure into `beekeeper check`'s exit code
+// (Pitfall 1).
+func logPushFailure(stage string, err error) {
+	fmt.Fprintf(os.Stderr, "beekeeper: corpus push %s failed (best-effort telemetry, ignored): %v\n", stage, err)
+}
