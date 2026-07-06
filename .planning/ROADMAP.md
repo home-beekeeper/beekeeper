@@ -114,7 +114,7 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 ### v1.6.0 "Corpus Flywheel / Team-Enterprise First Responder" (Phases 32–36) — IN PROGRESS
 
 - [x] **Phase 32: Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate** - Three-key model, org CA + per-machine enrollment certs, aggregator TLS gate, nonce wire-format fix before any transport code (completed 2026-07-01)
-- [ ] **Phase 33: Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate** - Signed push, aggregator verify + fleet corroboration, per-machine rate-limiting, aggregator-side action_hint string check + fuzz gate
+- [x] **Phase 33: Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate** - Signed push, aggregator verify + fleet corroboration, per-machine rate-limiting, aggregator-side action_hint string check + fuzz gate (completed 2026-07-06)
 - [ ] **Phase 34: Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot** - SSE fan-out, org re-sign per machine, bounded worker pool, signed offline catch-up state snapshot
 - [ ] **Phase 35: Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring** - Four-step containment arm, durable bbolt nonce store, independent corroboration, receiver fuzz gate, FRB-05 overlay wiring
 - [ ] **Phase 36: End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit** - Two-machine E2E release gate, THREAT-MODEL honest framing, blast-radius audit before any public announcement
@@ -153,14 +153,14 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
   4. Fleet corroboration (`source_count`) is accumulated by the aggregator via the pure `policy.CorroborateOutcome`; a second machine pushing the same package indicator increments `source_count` in the aggregator's fleet record
   5. A machine exceeding the per-machine token-bucket rate limit receives a 429 response; the limit does not affect other enrolled machines
 
-**Plans**: 5/6 plans executed
+**Plans**: 6/6 plans complete
 
 - [x] 33-01-PLAN.md — Machine-side push client (PushNewlyConfirmed no-op + fail-open + enrollment-key signing) [PUSH-02, PUSH-03] (wave 1)
 - [x] 33-02-PLAN.md — Inbound push parser + FuzzParsePushEnvelope CI release gate [SDEF-02] (wave 1)
 - [x] 33-03-PLAN.md — Fleet corroboration store (behavior-hash keyed, pure CorroborateOutcome) [AGG-04] (wave 1)
 - [x] 33-04-PLAN.md — Per-machine rate limiter (1/s burst 5) + golang.org/x/time dep [AGG-04, AGG-07] (wave 1)
 - [x] 33-05-PLAN.md — Aggregator ingestion handler (POST /api/v1/push: verify→freshness→replay→rate-limit→corroborate) [AGG-03, AGG-07, AGG-04, SDEF-02] (wave 2)
-- [ ] 33-06-PLAN.md — Daemon hook wiring + pushed-clusters idempotence sidecar [PUSH-02, PUSH-03] (wave 2)
+- [x] 33-06-PLAN.md — Daemon hook wiring + pushed-clusters idempotence sidecar [PUSH-02, PUSH-03] (wave 2)
 
 ### Phase 34: Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot
 
@@ -264,7 +264,7 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 | 30. Docs, Home Page & Boundary Statements | v1.5.0 | 1/1 | Complete | 2026-06-22 |
 | 31. Test, Coverage & E2E + CI Matrix (Gate 2 after) | v1.5.0 | 1/1 | Complete — **Gate 2 PASSED** (maintainer-signed v1.1.0 tag) | 2026-06-22 |
 | 32. Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | v1.6.0 | 5/5 | Complete    | 2026-07-01 |
-| 33. Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | v1.6.0 | 5/6 | In Progress|  |
+| 33. Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | v1.6.0 | 6/6 | Complete   | 2026-07-06 |
 | 34. Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | v1.6.0 | 0/TBD | Not started | - |
 | 35. Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | v1.6.0 | 0/TBD | Not started | - |
 | 36. End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit | v1.6.0 | 0/TBD | Not started | - |

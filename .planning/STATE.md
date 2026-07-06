@@ -4,17 +4,17 @@ milestone: v1.6.0
 milestone_name: "Corpus Flywheel / Team-Enterprise First Responder"
 current_phase: 33
 current_phase_name: push-client-aggregator-ingestion-corroboration-action-hint-f
-status: executing
+status: verifying
 stopped_at: Completed 33-05-PLAN.md
-last_updated: "2026-07-06T18:13:51.378Z"
+last_updated: "2026-07-06T18:32:00.615Z"
 last_activity: 2026-07-06
 last_activity_desc: Phase 33 execution started
 progress:
   total_phases: 5
-  completed_phases: 1
+  completed_phases: 2
   total_plans: 11
-  completed_plans: 10
-  percent: 20
+  completed_plans: 11
+  percent: 40
 ---
 
 # Project State
@@ -32,7 +32,7 @@ See: .planning/PROJECT.md (updated 2026-06-22 -- v1.5.0 milestone close)
 
 Phase: 33 (push-client-aggregator-ingestion-corroboration-action-hint-f) — EXECUTING
 Plan: 6 of 6
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-07-06 — Phase 33 execution started
 
 ## Phase Summary (v1.6.0 — Corpus Flywheel / Team-Enterprise First Responder)
@@ -222,6 +222,8 @@ Recent decisions from Phase 07 (v1.2.0 — Sensitive-Path Runtime Enforcement):
 - [Phase ?]: machineRateLimiter: 1 req/sec sustained, burst 5 (O-2, locked), keyed by mTLS-verified CommonName, lazily-populated map with no eviction (key space bounded by enrolled-machine set, T-33-12 accept)
 - [Phase ?]: Phase 33-05: CorpusScope zero value must be set explicitly (corpus.ScopeOrgOnly) before signing a push envelope in tests, since CorpusScope.MarshalJSON normalizes the zero value to org_only on the wire and a post-JSON-roundtrip signature verification would otherwise reconstruct a different canonical signing input
 - [Phase ?]: Phase 33-05: seenNonceSet.SeenThenAdd is a single atomic check-and-add called at the replay-check step, avoiding a TOCTOU race between concurrent requests carrying the same nonce; the fleet-corroboration store remains the only state required to stay untouched on every handlePush rejection path
+- [Phase ?]: Idempotence state lives in <StateDir>/corpus/pushed-clusters.json (flat JSON array of ClusterID strings), not a new CorpusRecord field, because CorpusSchemaVersion is frozen at 1.1 (O-8).
+- [Phase ?]: MarkClusterPushed is called unconditionally after PushNewlyConfirmed (best-effort telemetry, not at-least-once delivery) so a persistently unreachable aggregator does not cause an unbounded per-sync retry storm.
 
 ### Open Research Flags (v1.2.0)
 
@@ -252,6 +254,7 @@ Recent decisions from Phase 07 (v1.2.0 — Sensitive-Path Runtime Enforcement):
 | Phase 33 P03 | 8min | 2 tasks | 2 files |
 | Phase 33 P04 | 7min | 3 tasks | 4 files |
 | Phase 33 P05 | 35min | 3 tasks | 3 files |
+| Phase 33-push-client-aggregator-ingestion-corroboration-action-hint-f P06 | 35min | 3 tasks | 3 files |
 
 ## Deferred Items
 
@@ -307,7 +310,7 @@ Items acknowledged and carried forward:
 
 ## Session Continuity
 
-Last session: 2026-07-06T18:13:34.124Z
+Last session: 2026-07-06T18:28:35.024Z
 
 Last session: 2026-06-25 (RESUMED via /gsd-resume-work → post-v1.5.0 maintenance close-out + a SECURITY ROTATION). Processed the 2026-06-24 `HANDOFF.json` (all 10 docs/web maintenance tasks already shipped via auto-merge PRs to both repos). Maintainer direction: "prep, activate and sign release" then later "rotate now / hold v1.1.2". Actions: **(1) Git reconciled** — ff local main `9ca2f7c`→`95d8b0e`, pruned 7 merged local branches (docs/*, fix/hook-abspath-failclose, ci/branch-ruleset, feat/install-posture-foundation); consumed the stale HANDOFF.json + root `.continue-here.md` (they lived only on the deleted docs branch). **(2) v1.1.2 cut + SSH-signed** at `95d8b0e` (carries hook fail-close fix #23 `855e6bc` + ruleset #8 + docs #24-28); `git tag -v` GOOD sig; **HELD, NOT pushed** (maintainer chose hold). **(3) Local activation** — swapped the live hook binary `%LOCALAPPDATA%/beekeeper/bin/beekeeper.exe` from v1.1.1(`9ca2f7c`)→v1.1.2(`95d8b0e`) (backup `.v1.1.1.bak`); settings.json was already abspath-correct; live block test passes (exit 2, `/.ssh/` deny). The hook fix is now ACTIVE on this machine. (Self-protection BLOCKED an agent read of `%APPDATA%/beekeeper/state.json` — working as designed; the binary under LOCALAPPDATA/bin was NOT protected, swap succeeded.) **(4) Answered: the periodic `beekeeper.exe`** the maintainer saw = the catalog-sync daemon (`catalogs daemon status`: installed, current-user schtasks, hourly `catalogs sync`); benign. **(5) SECURITY FINDING + FIX (PR #29):** investigating the (safe, documented) `beekeeper-self` feed 404 surfaced that the embedded PROD verify key `e09f12f0` (selfkey.go) was the PUBLIC HALF of the committed test private key in `selfcatalog_test.go` → the self-catalog signing key was effectively public (anyone with a repo clone could forge a feed), breaking T-09-12. Latent (no feed ever published → channel only ever degraded safely; did NOT publish a theater feed). ROTATED on branch `fix/self-catalog-key-rotation` (`c49c40a`, off `95d8b0e`) → **PR #29 OPEN**: new maintainer-held prod key `18ecb3f8...` (private key generated via a keygen ceremony, stored OUTSIDE the repo at `C:/Users/Bantu/beekeeper-self-catalog-PRIVATE.key` — MUST be backed up), independent test key `5d5d0314...` (tests verify against `testSelfPubKey`, fixtures re-signed), THREAT-MODEL §6 corrected. Full `go test ./...` green (27 pkgs). Memory written: [[self-catalog-key-rotation]]. **Feed publish DEFERRED** by design — the feed is a single global resource fetched by every binary version; a new-key feed `FailClosed`-bricks all pre-rotation binaries, so ship the rotated key + migrate first. **MAINTAINER NEXT (decisions): (a) merge PR #29** (security rotation; main is protected → required CI); **(b) v1.1.2 push** — push the held tag OR supersede with v1.1.3 cut from main-after-#29-merge (which includes the hook fix `95d8b0e` + the rotation in one release); **(c)** after a release publishes, bump the `@v1.1.1`→`@vNEW` go-install doc pins in BOTH repos (release-runbook every-release checklist) + web badges/changelog; **(d)** enable GitHub immutable-releases / tag-protection; **(e)** optional `beekeeper uninstall` one-shot (product gap). Scratch ceremony tools (NOT committed): `C:/Users/Bantu/{keygen,selfsign}.exe`. No GSD phase work; v1.5.0 remains shipped/archived; v1.1.0 Pollen still PARKED.
 
