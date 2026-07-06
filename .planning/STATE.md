@@ -24,23 +24,23 @@ progress:
 See: .planning/PROJECT.md (updated 2026-06-22 -- v1.5.0 milestone close)
 
 **Core value:** A hijacked or off-task agent cannot successfully act on the developer's machine without Beekeeper deciding to permit it.
-**Current focus:** Phase 32 — key-infra-aggregator-enrollment-tls
+**Current focus:** Phase 33 — push-client-aggregator-ingestion-corroboration (PLANNED & verified, ready to execute); Phase 32 COMPLETE + secured
 
 > ⏸ **v1.1.0 "Pollen" is PARKED, not closed** — paused at the 05-05 maintainer release checkpoint. To resume the release: see `.planning/phases/05-contribution-back-milestone-close/.continue-here.md` and `docs/release-runbook.md`. The four signed-tag releases remain in the "Deferred Items" table below. Do not archive v1.1.0 until the runbook is run + 05-05 Task 3 completes.
 
 ## Current Position
 
-Phase: 33 — Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate
-Plan: Not started
-Status: Phase complete — ready for verification
-Last activity: 2026-07-01 — Phase 32 complete, transitioned to Phase 33
+Phase: 33 PLANNED & verified — ready to execute
+Plan: 33-01..06 (6 plans, 2 waves). Wave 1: 33-01 push client ∥ 33-02 parser+fuzz ∥ 33-03 fleet corroboration ∥ 33-04 rate limiter · Wave 2: 33-05 ingestion handler (depends 02/03/04) ∥ 33-06 daemon hook+sidecar (depends 01)
+Status: Phase 33 planned (opus) + plan-checker PASSED (0 blockers; 1 non-blocking pipeline-order warning). Next: /gsd-execute-phase 33
+Last activity: 2026-07-06 — Phase 32 COMPLETE+verified+secured (verifier 8/8, secure-phase 17/17 ASVS L2); notification test-isolation bug fixed (`0c55c8d`); Phase 33 research-first → CONTEXT (O-1..O-8 locked) → 6 plans → plan-checker PASSED
 
 ## Phase Summary (v1.6.0 — Corpus Flywheel / Team-Enterprise First Responder)
 
 | Phase | Name | Requirements | Status |
 |-------|------|--------------|--------|
-| 32 | Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | ENROLL-01..05, AGG-01, AGG-02, PUSH-01 | Planned & verified (5 plans, 3 waves; plan-checker PASSED) |
-| 33 | Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | PUSH-02, PUSH-03, AGG-03, AGG-04, AGG-07, SDEF-02 | Not started |
+| 32 | Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | ENROLL-01..05, AGG-01, AGG-02, PUSH-01 | ✅ Complete & verified & secured 2026-07-01 (5 plans; verifier 8/8 — ENROLL-01 config→server token gap caught + closed `1ce8d02`; secure-phase 17/17 threats closed, ASVS L2) |
+| 33 | Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | PUSH-02, PUSH-03, AGG-03, AGG-04, AGG-07, SDEF-02 | Planned & verified (6 plans, 2 waves; plan-checker PASSED 0 blockers) |
 | 34 | Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | AGG-05, AGG-06, PUSH-04, PUSH-06 | Not started |
 | 35 | Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | PUSH-05, ACT-01..06, SDEF-01 | Not started |
 | 36 | End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit | SDEF-03..06 | Not started |
