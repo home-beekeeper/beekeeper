@@ -30,7 +30,7 @@ Requirements for this milestone. Each maps to exactly one roadmap phase (32–36
 
 - [x] **AGG-01**: An org can run a self-hosted aggregator via `beekeeper aggregate serve`, a subcommand of the same single binary; no vendor-maintained cloud is required or used.
 - [x] **AGG-02**: The aggregator serves over TLS only — mutual TLS using the org CA, where enrollment certs are the client certs; there is no plaintext / `--no-tls` mode.
-- [ ] **AGG-03**: The aggregator verifies each inbound push before accepting it — machine enrollment cert (chains to the org root, not revoked) + Ed25519 envelope signature + nonce freshness against the durable store.
+- [x] **AGG-03**: The aggregator verifies each inbound push before accepting it — machine enrollment cert (chains to the org root, not revoked) + Ed25519 envelope signature + nonce freshness against the durable store.
 - [x] **AGG-04**: The aggregator accumulates fleet-level corroboration across machines via the pure `policy.CorroborateOutcome`, records `source_count`, and re-signs fan-out envelopes with the org key.
 - [ ] **AGG-05**: The aggregator fans out confirmed `watch_and_block` signals to subscribed machines over SSE using a bounded worker pool.
 - [ ] **AGG-06**: The aggregator exposes a signed state-snapshot endpoint so a machine that was offline can catch up on reconnect.
@@ -109,7 +109,7 @@ Final mapping (roadmapper-confirmed 2026-06-30; ROADMAP.md written). Each requir
 | PUSH-01 | Phase 32 | Planned (32-01) |
 | PUSH-02 | Phase 33 | Complete |
 | PUSH-03 | Phase 33 | Complete |
-| AGG-03 | Phase 33 | Pending |
+| AGG-03 | Phase 33 | Complete |
 | AGG-04 | Phase 33 | Complete |
 | AGG-07 | Phase 33 | Complete |
 | SDEF-02 | Phase 33 | Complete |
