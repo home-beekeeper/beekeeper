@@ -178,11 +178,18 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 > Route-prefix note (locked during planning): the two streaming/catch-up endpoints ship at `/api/v1/events` and `/api/v1/state` (plus `/api/v1/org-key` for Gap-1 org-key distribution) — the `/v1/...` wording above is shorthand; every shipped aggregator route uses the `/api/v1/` prefix.
 
 **Plans**: 4 plans, 3 waves
+**Wave 1**
 
 - [ ] 34-01-PLAN.md — Org-signing foundation: corpus.SignEnvelopeWithIssuer + aggregate signer + `GET /api/v1/org-key` (Gap 1) [AGG-05] (wave 1)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+
 - [ ] 34-02-PLAN.md — Subscriber registry + bounded fan-out pool (50) + count-bounded replay ring + Broadcast (fresh nonce per machine, per-dispatch revocation) [AGG-05] (wave 2)
-- [ ] 34-03-PLAN.md — SSE `GET /api/v1/events` + signed `GET /api/v1/state` + FleetStore.Snapshot + handlePush broadcast trigger [AGG-05, AGG-06] (wave 3)
 - [ ] 34-04-PLAN.md — Machine outbound SSE subscribe + org-key fetch/pin + `catalogs watch` daemon wiring + SC-4 fallback regression [PUSH-04, PUSH-06] (wave 2)
+
+**Wave 3** *(blocked on Wave 2 completion)*
+
+- [ ] 34-03-PLAN.md — SSE `GET /api/v1/events` + signed `GET /api/v1/state` + FleetStore.Snapshot + handlePush broadcast trigger [AGG-05, AGG-06] (wave 3)
 
 ### Phase 35: Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring
 
