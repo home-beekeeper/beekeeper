@@ -153,7 +153,13 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
   4. Fleet corroboration (`source_count`) is accumulated by the aggregator via the pure `policy.CorroborateOutcome`; a second machine pushing the same package indicator increments `source_count` in the aggregator's fleet record
   5. A machine exceeding the per-machine token-bucket rate limit receives a 429 response; the limit does not affect other enrolled machines
 
-**Plans**: TBD
+**Plans**: 6 plans (2 waves)
+- [ ] 33-01-PLAN.md — Machine-side push client (PushNewlyConfirmed no-op + fail-open + enrollment-key signing) [PUSH-02, PUSH-03] (wave 1)
+- [ ] 33-02-PLAN.md — Inbound push parser + FuzzParsePushEnvelope CI release gate [SDEF-02] (wave 1)
+- [ ] 33-03-PLAN.md — Fleet corroboration store (behavior-hash keyed, pure CorroborateOutcome) [AGG-04] (wave 1)
+- [ ] 33-04-PLAN.md — Per-machine rate limiter (1/s burst 5) + golang.org/x/time dep [AGG-04, AGG-07] (wave 1)
+- [ ] 33-05-PLAN.md — Aggregator ingestion handler (POST /api/v1/push: verify→freshness→replay→rate-limit→corroborate) [AGG-03, AGG-07, AGG-04, SDEF-02] (wave 2)
+- [ ] 33-06-PLAN.md — Daemon hook wiring + pushed-clusters idempotence sidecar [PUSH-02, PUSH-03] (wave 2)
 
 ### Phase 34: Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot
 
