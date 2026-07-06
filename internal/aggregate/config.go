@@ -34,6 +34,13 @@ type Config struct {
 	// "Authorization: Bearer <token>" header on POST /api/v1/enroll.
 	// An empty token causes the enrollment endpoint to return 503 (fail-closed).
 	EnrollmentToken string
+
+	// OrgSigningKeyPath is the path to the aggregator's org-level Ed25519
+	// signing key (raw 64-byte, 0600), used to re-sign fan-out envelopes with
+	// the org's identity (AGG-05, phase 34). Mirrors
+	// internal/config.AggregateConfig.OrgSigningKeyPath 1:1.
+	// Default (resolved by the CLI, not here): <StateDir>/aggregate/org-signing.key.
+	OrgSigningKeyPath string
 }
 
 // effectiveServingCertPath returns ServingCertPath unchanged.
