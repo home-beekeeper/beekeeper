@@ -30,12 +30,13 @@ const (
 // attacker could submit an empty-Issuer envelope that still passes crypto
 // verification. This check MUST run BEFORE VerifyEnvelopeSignature in the
 // ingestion pipeline (plan 33-05 task 2, SC-1) to close that gap.
+//
+// Phase 35 lifted the canonical implementation into
+// corpus.SigningBlockComplete so the receive-side actuator shares the exact
+// same completeness check — this delegates rather than duplicating the
+// body (35-PATTERNS.md "Reuse, don't re-copy").
 func signingBlockComplete(sb *corpus.SigningBlock) bool {
-	return sb != nil &&
-		sb.Issuer != "" &&
-		sb.Signature != "" &&
-		sb.IssuedAt != "" &&
-		sb.Nonce != ""
+	return corpus.SigningBlockComplete(sb)
 }
 
 // envelopeFresh reports whether issuedAtRFC3339 parses as a valid RFC3339
@@ -45,19 +46,13 @@ func signingBlockComplete(sb *corpus.SigningBlock) bool {
 // An unparseable timestamp is treated as not fresh (fail-closed) — this
 // covers both a malformed IssuedAt and the AGG-03 completeness gate not
 // having run yet (empty string never parses).
+//
+// Phase 35 lifted the canonical implementation into corpus.EnvelopeFresh,
+// parameterized on maxAgeSec/clockSkewSec so the receive-side actuator can
+// pass its own config-derived bound; the aggregator keeps its fixed-policy
+// constants and passes them through here.
 func envelopeFresh(issuedAtRFC3339 string, now time.Time) bool {
-	issuedAt, err := time.Parse(time.RFC3339, issuedAtRFC3339)
-	if err != nil {
-		return false
-	}
-	age := now.Sub(issuedAt)
-	if age > time.Duration(maxPushEnvelopeAgeSec)*time.Second {
-		return false // too old
-	}
-	if age < -time.Duration(pushEnvelopeClockSkewSec)*time.Second {
-		return false // issued too far in the future
-	}
-	return true
+	return corpus.EnvelopeFresh(issuedAtRFC3339, now, maxPushEnvelopeAgeSec, pushEnvelopeClockSkewSec)
 }
 
 // seenNonceSet is an in-memory, mutex-guarded set of nonces observed within
