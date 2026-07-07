@@ -119,7 +119,24 @@ func (h *Handler) HandleNewExtension(ctx context.Context, path string) {
 			Ctx:      netCtx,
 		}
 	}
-	multiIdx := catalog.NewMultiIndex(bbIdx, osvAdapter, socketAdapter)
+	// The overlay is a fourth optional source (local-overlay; nil when absent →
+	// fail-closed-safe, no overlay match = no escalation). NewMultiIndexWithOverlay
+	// silently leaves Overlay=nil when overlayPath is empty or the file cannot be
+	// opened, so a first-run machine with no local-overlay.idx proceeds exactly as
+	// before — no error, no fail-open, no behavior change (FRB-05 fail-closed guard).
+	var overlayPath string
+	if h.CacheDir != "" {
+		overlayPath = filepath.Join(h.CacheDir, "local-overlay.idx")
+	}
+	multiIdx := catalog.NewMultiIndexWithOverlay(bbIdx, osvAdapter, socketAdapter, overlayPath)
+	// Close ONLY the overlay index in a dedicated defer. The Bumblebee index is
+	// already closed by the existing `defer bbIdx.Close()` above (line 101).
+	// Calling multiIdx.Close() would double-close bbIdx — DO NOT do that.
+	defer func() {
+		if multiIdx.Overlay != nil {
+			_ = multiIdx.Overlay.Close()
+		}
+	}()
 
 	// 6. Load policy overlay files and derive corroboration thresholds (INT-WARN-1).
 	// Mirrors handler.go pattern: missing dir = no-op; malformed file = skip.
@@ -159,8 +176,20 @@ func (h *Handler) HandleNewExtension(ctx context.Context, path string) {
 		TimestampMissing: missing,
 	}, policy.DefaultReleaseAgeConfig())
 
-	// 9. Decision merge: hit if either evaluation blocks.
-	hit := !catalogDecision.Allow || !ageDecision.Allow
+	// 9. Decision merge: hit if the age evaluation blocks, OR the catalog
+	// decision found ANY match at all (including "warn"-tier, e.g. a
+	// single-source, unsigned local-overlay entry — CatalogSignature=="" per
+	// CTLG-07). This is the ACT-06/ACT-03 "watcher block" containment clause:
+	// unlike the interactive check/gateway paths (which forward a "warn"
+	// decision to the agent with an inline warning and let it proceed), the
+	// watch surface has no live channel back to whatever process dropped the
+	// extension on disk — the artifact is already sitting in a watched
+	// directory. A "warn"-only outcome with no action taken would leave a
+	// confirmed-malicious overlay entry silently unenforced here, defeating
+	// ACT-03's "the watcher blocks pulling the flagged version" guarantee.
+	// So on this surface specifically, any non-"allow" catalog decision is
+	// containment-worthy, not just a corroborated "block".
+	hit := catalogDecision.Level != "allow" || !ageDecision.Allow
 
 	// Determine the effective reason and decision for the audit record.
 	effectiveDecision := catalogDecision
