@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/home-beekeeper/beekeeper/internal/corpus"
+	"github.com/home-beekeeper/beekeeper/internal/policy"
 )
 
 // fanoutRingCapacity is the O-2-style (locked, hardcoded) count-bounded
@@ -202,4 +203,74 @@ func (r *subscriberRegistry) ReplayFrom(lastEventID uint64) ([]fanoutEvent, bool
 		}
 	}
 	return tail, true
+}
+
+// Broadcast fans out env to every currently-registered subscriber.
+//
+// It builds an UNSIGNED fan-out template from env with ConfidenceTier and
+// SourceCount overwritten from outcome — NEVER trusted from the submitter's
+// claimed env values (mirrors fleet.go's Record contract: only the
+// aggregator's own recomputed corroboration outcome may set these fields) —
+// and Signing cleared. The template is appended to the ring under mu, then
+// the current subscriber list is copied into a local slice and mu is
+// released BEFORE any signing or channel delivery happens (34-RESEARCH.md
+// Pitfall 3: the registry mutex must never be held during slow/per-recipient
+// work).
+//
+// Each subscriber's delivery runs in its own goroutine through the bounded
+// fanoutPool, so Broadcast itself returns immediately (fire-and-forget) —
+// it never blocks the ingest path (handlePush) on fan-out delivery. Inside
+// each delivery:
+//
+//  1. isRevoked(id) is re-checked (not only at connect time) — a machine
+//     revoked mid-stream is skipped and deregistered, per-dispatch.
+//  2. signFanoutEnvelope produces a FRESH-nonce, per-subscriber signed copy
+//     (SC-2) — no two subscribers ever receive byte-identical signed bytes.
+//  3. Delivery to the subscriber's channel is non-blocking (select/default):
+//     a full channel (slow/non-draining reader) is a skip-and-log, never a
+//     block on any other subscriber or the broadcaster.
+func (r *subscriberRegistry) Broadcast(env corpus.PushEnvelope, outcome policy.CorroborationOutcome) {
+	template := env
+	template.ConfidenceTier = outcome.ConfidenceTier
+	template.SourceCount = outcome.SourceCount
+	template.Signing = nil
+
+	type snapshotEntry struct {
+		id string
+		ch chan fanoutEvent
+	}
+
+	r.mu.Lock()
+	seq := r.appendRing(template)
+	snapshot := make([]snapshotEntry, 0, len(r.subs))
+	for id, ch := range r.subs {
+		snapshot = append(snapshot, snapshotEntry{id: id, ch: ch})
+	}
+	r.mu.Unlock()
+	// mu released above — everything from here on (revocation re-check,
+	// signing, channel send) runs without holding the registry lock.
+
+	for _, sub := range snapshot {
+		id, ch := sub.id, sub.ch
+		go func() {
+			r.pool.dispatch(id, func() {
+				if r.isRevoked(id) {
+					r.Deregister(id)
+					return
+				}
+
+				signed, err := signFanoutEnvelope(template, r.orgPriv, r.issuer)
+				if err != nil {
+					log.Printf("aggregate: Broadcast: sign for subscriber %s: %v", id, err)
+					return
+				}
+
+				select {
+				case ch <- fanoutEvent{seq: seq, env: signed}:
+				default:
+					log.Printf("aggregate: Broadcast: subscriber %s channel full, skipping delivery", id)
+				}
+			})
+		}()
+	}
 }
