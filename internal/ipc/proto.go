@@ -19,6 +19,14 @@ const (
 	CmdRulesListRequest    CommandKind = "rules_list_request"
 	CmdRulesEnableRequest  CommandKind = "rules_enable_request"
 	CmdRulesDisableRequest CommandKind = "rules_disable_request"
+	// CmdWatchArm is a bare "reload detection targets now" signal (ACT-02). It
+	// carries no payload beyond the existing IPCCommand.Kind field — the
+	// receive-side actuator sends this after writing a fresh
+	// sentry-targets.json so the Sentry daemon tightens correlation
+	// immediately instead of waiting for its periodic reload ticker.
+	// DETECTION-ONLY: this only triggers a target-list reload; it never
+	// carries or triggers a destructive action.
+	CmdWatchArm CommandKind = "watch_arm"
 )
 
 // IPCCommand is sent from the CLI to the Sentry daemon.

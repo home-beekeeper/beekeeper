@@ -16,6 +16,7 @@ func TestEncodeDecodeCmdRoundTrip(t *testing.T) {
 		CmdRulesListRequest,
 		CmdRulesEnableRequest,
 		CmdRulesDisableRequest,
+		CmdWatchArm,
 	}
 
 	for _, k := range kinds {
