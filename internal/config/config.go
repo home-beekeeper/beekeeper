@@ -622,6 +622,13 @@ type PushConfig struct {
 	// MaxEnvelopeAgeSec is the maximum age of a received push envelope in seconds.
 	// Default: 900 (15 minutes). Receives outside [now-MaxAge, now+5min] are rejected.
 	MaxEnvelopeAgeSec int `json:"max_envelope_age_sec,omitempty"`
+
+	// OrgSigningPublicKeyPath is the path to the pinned aggregator org Ed25519
+	// public key (raw 32 bytes), fetched once over the mTLS-verified push
+	// connection (corpus.FetchAndPinOrgKey) and used to verify re-signed
+	// fan-out envelopes received over the outbound SSE subscribe (PUSH-04).
+	// Default: <StateDir>/corpus/org-signing-public.key (resolved by CLI).
+	OrgSigningPublicKeyPath string `json:"org_signing_public_key_path,omitempty"`
 }
 
 // AggregateConfig holds aggregator-side configuration (AGG-01, AGG-02, ENROLL-04).

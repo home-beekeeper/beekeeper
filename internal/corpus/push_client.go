@@ -48,6 +48,14 @@ type PushClientConfig struct {
 	// post-enrollment successor to enroll_flow.go's fingerprint-pinned
 	// config, never the fingerprint-pinned config itself.
 	OrgCACertPath string
+
+	// OrgSigningPublicKeyPath is the path to the pinned aggregator org
+	// Ed25519 public key (raw 32 bytes). FetchAndPinOrgKey writes this file
+	// after fetching the key over the SAME mTLS-verified connection as the
+	// rest of this config; Phase 35 reads it to verify re-signed fan-out
+	// envelopes received over SSESubscribe. Never accepted over an
+	// unverified channel (T-34-13).
+	OrgSigningPublicKeyPath string
 }
 
 // buildPushTLSConfig constructs an mTLS *tls.Config for the outbound push
