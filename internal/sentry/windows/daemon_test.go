@@ -3,11 +3,13 @@
 package windows
 
 import (
+	"net"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/home-beekeeper/beekeeper/internal/audit"
+	"github.com/home-beekeeper/beekeeper/internal/ipc"
 	"github.com/home-beekeeper/beekeeper/internal/sentry"
 )
 
@@ -42,6 +44,39 @@ func TestDaemonStateInitialRules(t *testing.T) {
 			t.Errorf("rule %s should be enabled by default", id)
 		}
 	}
+}
+
+// TestHandleIPCConnCmdWatchArm verifies ACT-02: a CmdWatchArm command
+// delivered over a fake net.Conn pair (net.Pipe, mirroring
+// internal/ipc/server_test.go / client_test.go) always returns an ok
+// response — best-effort ack, never a hard failure, keeping the
+// cross-platform IPC contract uniform even though this daemon does not yet
+// wire targets into its correlation loop.
+func TestHandleIPCConnCmdWatchArm(t *testing.T) {
+	state := &daemonState{
+		ruleStates: map[string]bool{},
+		startedAt:  time.Now().UTC(),
+		tierReason: "Windows ETW (LocalService)",
+	}
+
+	serverConn, clientConn := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		handleIPCConn(serverConn, state)
+		close(done)
+	}()
+
+	if err := ipc.Encode(clientConn, ipc.IPCCommand{Kind: ipc.CmdWatchArm}); err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	var resp ipc.IPCResponse
+	if err := ipc.Decode(clientConn, &resp); err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if resp.Kind != "ok" {
+		t.Errorf("resp.Kind = %q, want ok", resp.Kind)
+	}
+	<-done
 }
 
 func TestAlertToAuditRecordEnforcement(t *testing.T) {

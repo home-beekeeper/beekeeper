@@ -331,6 +331,16 @@ func handleIPCConn(conn net.Conn, state *daemonState) {
 		state.mu.Unlock()
 		resp = ipc.IPCResponse{Kind: "ok"}
 
+	case ipc.CmdWatchArm:
+		// ACT-02: best-effort ack. Unlike linux, this daemon currently passes
+		// an empty sentry.RuleConfig{} into EvaluateEvent (no TargetList
+		// wired into correlationEngineLoop yet), so there is nothing to
+		// reload out-of-band here. The ack keeps the cross-platform IPC
+		// contract uniform so the actuator's best-effort CmdWatchArm send
+		// succeeds identically on every OS; the persisted sentry-targets.json
+		// is still available for when this daemon wires target-tightening.
+		resp = ipc.IPCResponse{Kind: "ok"}
+
 	default:
 		resp = ipc.IPCResponse{Error: "unknown command"}
 	}
