@@ -2,13 +2,13 @@
 gsd_state_version: 1.0
 milestone: v1.6.0
 milestone_name: "Corpus Flywheel / Team-Enterprise First Responder"
-current_phase: 34
-current_phase_name: Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot
+current_phase: 35
+current_phase_name: Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring
 status: verifying
 stopped_at: Completed 34-04-PLAN.md
-last_updated: "2026-07-07T08:45:11.715Z"
-last_activity: 2026-07-06
-last_activity_desc: Phase 34 execution started
+last_updated: "2026-07-07T10:13:05.913Z"
+last_activity: 2026-07-07
+last_activity_desc: Phase 34 complete, transitioned to Phase 35
 progress:
   total_phases: 5
   completed_phases: 3
@@ -30,10 +30,10 @@ See: .planning/PROJECT.md (updated 2026-06-22 -- v1.5.0 milestone close)
 
 ## Current Position
 
-Phase: 34 (Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot) — EXECUTING
-Plan: 4 of 4
+Phase: 35 — Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring
+Plan: Not started
 Status: Phase complete — ready for verification
-Last activity: 2026-07-06 — Phase 34 execution started
+Last activity: 2026-07-07 — Phase 34 complete, transitioned to Phase 35
 
 ## Phase Summary (v1.6.0 — Corpus Flywheel / Team-Enterprise First Responder)
 
@@ -106,7 +106,7 @@ Last activity: 2026-07-06 — Phase 34 execution started
 
 **Velocity (v1.0.0):**
 
-- Total plans completed: 84
+- Total plans completed: 88
 - Average duration: ~10 min/plan
 
 ## Accumulated Context
