@@ -434,14 +434,16 @@ buildOut, buildErr := exec.CommandContext(buildCtx,
 
 **This table is empty except for this note** — all claims are `[VERIFIED: local source read]`. No user confirmation is needed on factual/technical grounds. The two genuine OPEN DECISIONS in this phase (S1 fix mechanism A vs B; E2E hosting in-process vs subprocess) are explicitly marked "Claude's Discretion" in CONTEXT.md, not assumptions requiring confirmation — this research provides the tradeoff analysis for the planner to decide, per the discretion grant.
 
-## Open Questions
+## Open Questions (RESOLVED at planning)
 
-1. **Should the S1 CN-allowlist (if chosen) reconcile the `machine_id` body-field-vs-CSR-CommonName precedence?**
+> Both resolved by the pattern-mapper + planner: (1) S1 gates on `csr.Subject.CommonName` (36-02); (2) the two-machine E2E job sets an explicit `timeout-minutes: 10` (36-04).
+
+1. **(RESOLVED — gate on `csr.Subject.CommonName`)** Should the S1 CN-allowlist (if chosen) reconcile the `machine_id` body-field-vs-CSR-CommonName precedence?
    - What we know: `handleEnroll` currently lets the request body's `machine_id` field override `csr.Subject.CommonName` for STORE purposes (server.go:398-401), but `SignCSR` always issues the cert with the CSR's own CommonName (ca.go:234). This means the stored `MachineID` key and the cert's actual CN can already diverge today (a latent, pre-existing inconsistency, not introduced by this phase).
    - What's unclear: whether a CN-allowlist check should gate on the CSR's CommonName (the cryptographically-bound identity) or the body's `machine_id` field (attacker-fully-controlled, no binding to the CSR at all) — gating on the body field would be a weaker check than gating on the CSR CommonName.
    - Recommendation: gate the allowlist on `csr.Subject.CommonName` (the value actually baked into the issued certificate), and consider whether to also fix the pre-existing `MachineID` storage inconsistency as a small bonus hardening (not required by SDEF-03..06, but directly adjacent to the S1 fix and cheap to close in the same diff) — planner's call whether this is in-scope for "the cleaner fix" language in D-01.
 
-2. **Exact CI runner/timeout budget for the new two-machine E2E job.**
+2. **(RESOLVED — explicit `timeout-minutes: 10` on the new job, 36-04)** Exact CI runner/timeout budget for the new two-machine E2E job.
    - What we know: the existing `e2e` job in `release-gate.needs` runs on `ubuntu-latest` with no explicit job-level timeout override (relies on the workflow/org default). The new job will spawn 3 subprocesses (aggregator + 2 machines) with real TLS handshakes and polling loops.
    - What's unclear: whether the existing default timeout is generous enough, or whether an explicit `timeout-minutes:` should be added to the new job given it's meaningfully heavier than the existing single-binary E2E jobs.
    - Recommendation: planner should size this based on the actual test's expected wall-clock (subprocess spawn × 3 + TLS handshake × several + polling loop for "within seconds" assertions) — likely well under 5 minutes total, but worth an explicit generous `timeout-minutes: 5` (or similar) to fail fast and legibly rather than hitting a workflow-level default timeout with a less clear error.
