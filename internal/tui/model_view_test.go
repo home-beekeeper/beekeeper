@@ -478,6 +478,32 @@ func TestUpdateCatalogQuarantineRaisesCard(t *testing.T) {
 	}
 }
 
+// TestUpdateFleetPushQuarantineRaisesCard proves a fleet-push containment record
+// (ACT-04, RecordType "fleet_push_quarantine") raises the live First Responder
+// quarantine card — closing the "written but never read" gap where a fleet-push
+// containment was fully enforced (overlay + CmdWatchArm + reversible quarantine)
+// but produced no live TUI card, only a quiet audit entry.
+func TestUpdateFleetPushQuarantineRaisesCard(t *testing.T) {
+	a := NewApp(false)
+	m, _ := a.Update(newRecordsMsg{catalogQuarantineRecord("fleet_push_quarantine", "fleet-evil-pkg")})
+	app := m.(App)
+	if app.critical {
+		t.Error("a fleet_push_quarantine must not set sentry-critical")
+	}
+	if !app.quarantineAlert {
+		t.Fatal("a fleet_push_quarantine should raise the First Responder quarantine card (ACT-04)")
+	}
+	// Purge stays human-gated: the card exposes actions the operator triggers;
+	// nothing here auto-purges (ACT-04 "purge stays human/org-policy gated").
+	keys := map[string]bool{}
+	for _, act := range app.quarantineIncident.Actions {
+		keys[act.Key] = true
+	}
+	if !keys["r"] || !keys["p"] || !keys["a"] {
+		t.Errorf("fleet-push quarantine card should expose human-gated [r]/[p]/[a], got %+v", app.quarantineIncident.Actions)
+	}
+}
+
 // TestUpdatePendingQuarantineAcknowledgeOnly proves a pending-quarantine record
 // raises an acknowledge-only card (nothing to restore/purge yet).
 func TestUpdatePendingQuarantineAcknowledgeOnly(t *testing.T) {
