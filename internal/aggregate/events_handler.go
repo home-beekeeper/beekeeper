@@ -100,37 +100,39 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if id, ok := parseLastEventID(r.Header.Get("Last-Event-ID")); ok {
-		events, inRing := s.subscribers.ReplayFrom(id)
-		if !inRing {
-			// Aged out of the count-bounded ring: signal the client to
-			// resync via GET /api/v1/state (AGG-06) instead of silently
-			// dropping the gap.
-			if _, err := fmt.Fprint(w, "event: resync\ndata: {}\n\n"); err != nil {
-				return
+	// WR-03: capture the replay tail AND register live under a SINGLE lock
+	// acquisition (RegisterWithReplay) so no broadcast can slip through the gap
+	// between the replay cursor and going live. Registration happens regardless
+	// of the replay outcome (resync or replay), matching the pre-fix "…THEN
+	// register live" behavior — but now atomically.
+	id, hasLast := parseLastEventID(r.Header.Get("Last-Event-ID"))
+	sub, replay, inRing := s.subscribers.RegisterWithReplay(cn, id, hasLast)
+	defer s.subscribers.Deregister(sub)
+
+	if hasLast && !inRing {
+		// Aged out of the count-bounded ring: signal the client to resync via
+		// GET /api/v1/state (AGG-06) instead of silently dropping the gap.
+		if _, err := fmt.Fprint(w, "event: resync\ndata: {}\n\n"); err != nil {
+			return
+		}
+		if err := rc.Flush(); err != nil {
+			return
+		}
+	} else {
+		for _, ev := range replay {
+			// Pattern 3 (fresh nonce per subscriber): the ring holds only the
+			// unsigned template; re-sign a fresh, per-recipient copy before
+			// writing — never replay a previously-signed copy verbatim to a
+			// different machine.
+			signed, err := signFanoutEnvelope(ev.env, s.subscribers.orgPriv, s.subscribers.issuer)
+			if err != nil {
+				continue
 			}
-			if err := rc.Flush(); err != nil {
+			if err := writeSSEFrame(w, rc, ev.seq, signed); err != nil {
 				return
-			}
-		} else {
-			for _, ev := range events {
-				// Pattern 3 (fresh nonce per subscriber): the ring holds only
-				// the unsigned template; re-sign a fresh, per-recipient copy
-				// before writing — never replay a previously-signed copy
-				// verbatim to a different machine.
-				signed, err := signFanoutEnvelope(ev.env, s.subscribers.orgPriv, s.subscribers.issuer)
-				if err != nil {
-					continue
-				}
-				if err := writeSSEFrame(w, rc, ev.seq, signed); err != nil {
-					return
-				}
 			}
 		}
 	}
-
-	sub := s.subscribers.Register(cn)
-	defer s.subscribers.Deregister(sub)
 
 	ctx := r.Context()
 	for {

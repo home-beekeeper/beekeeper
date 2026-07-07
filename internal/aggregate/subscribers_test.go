@@ -223,6 +223,46 @@ func TestFanoutRingReplayFromEmptyRingWithZeroIDIsGapFree(t *testing.T) {
 	}
 }
 
+// TestRegisterWithReplayNoSeamGap verifies WR-03: RegisterWithReplay captures
+// the replay tail and registers the subscriber atomically, so the replayed
+// seqs and the first live seq form a contiguous, gap-free sequence — an event
+// can never fall between "past the replay cursor" and "not yet a live
+// subscriber."
+func TestRegisterWithReplayNoSeamGap(t *testing.T) {
+	_, orgPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	r := newSubscriberRegistry(orgPriv, orgSignerIssuer, neverRevoked)
+	outcome := policy.CorroborationOutcome{SourceCount: 1, ConfidenceTier: "watch"}
+
+	// Pre-seed the ring with 3 events and no subscribers: seqs 1,2,3.
+	for i := 0; i < 3; i++ {
+		r.Broadcast(testFanoutEnvelope(), outcome)
+	}
+
+	// Join from lastEventID=1: the replay tail must be exactly seqs 2,3.
+	sub, tail, inRing := r.RegisterWithReplay("m", 1, true)
+	if !inRing {
+		t.Fatal("RegisterWithReplay reported inRing=false for an in-range id")
+	}
+	var seqs []uint64
+	for _, ev := range tail {
+		seqs = append(seqs, ev.seq)
+	}
+	if len(seqs) != 2 || seqs[0] != 2 || seqs[1] != 3 {
+		t.Fatalf("replay tail seqs = %v, want [2 3]", seqs)
+	}
+
+	// A live broadcast after registration must arrive as seq 4 — contiguous
+	// with the replay tail (2,3,4), proving no seam gap.
+	r.Broadcast(testFanoutEnvelope(), outcome)
+	ev := recvFanoutEventWithin(t, sub.ch, 2*time.Second, "m")
+	if ev.seq != 4 {
+		t.Errorf("first live seq = %d, want 4 (contiguous with replay tail 2,3)", ev.seq)
+	}
+}
+
 // --- fanoutPool: bounded dispatch ---
 
 func TestFanoutPoolDispatchRunsWhenSlotFree(t *testing.T) {

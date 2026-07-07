@@ -166,24 +166,11 @@ func newSubscriberRegistry(orgPriv ed25519.PrivateKey, issuer string, isRevoked 
 // The caller (handleEvents) MUST Deregister the EXACT returned instance on
 // exit — Deregister is per-instance so a superseded connection's teardown
 // never evicts a newer one for the same CommonName (see Deregister).
+//
+// Register is the first-connect (no replay) shorthand for RegisterWithReplay;
+// both share the same supersede-and-insert core so they never drift.
 func (r *subscriberRegistry) Register(machineID string) *subscriber {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	// Supersede any existing connection for the same CommonName: signal its
-	// teardown by closing done (never ch — CR-01) so the old handler exits and
-	// the old subscriber stops receiving fan-out immediately.
-	if prev, ok := r.subs[machineID]; ok {
-		close(prev.done)
-		delete(r.subs, machineID)
-	}
-
-	sub := &subscriber{
-		id:   machineID,
-		ch:   make(chan fanoutEvent, subscriberChanBuffer),
-		done: make(chan struct{}),
-	}
-	r.subs[machineID] = sub
+	sub, _, _ := r.RegisterWithReplay(machineID, 0, false)
 	return sub
 }
 
@@ -247,7 +234,14 @@ func (r *subscriberRegistry) appendRing(env corpus.PushEnvelope) uint64 {
 func (r *subscriberRegistry) ReplayFrom(lastEventID uint64) ([]fanoutEvent, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.replayTailLocked(lastEventID)
+}
 
+// replayTailLocked computes the gap-free replay tail (events with seq >
+// lastEventID) and whether lastEventID is still within the ring's retention.
+// Caller MUST hold r.mu — it is the shared core of ReplayFrom and
+// RegisterWithReplay so the two never drift.
+func (r *subscriberRegistry) replayTailLocked(lastEventID uint64) ([]fanoutEvent, bool) {
 	if len(r.ring) == 0 {
 		return nil, lastEventID == 0
 	}
@@ -264,6 +258,51 @@ func (r *subscriberRegistry) ReplayFrom(lastEventID uint64) ([]fanoutEvent, bool
 		}
 	}
 	return tail, true
+}
+
+// RegisterWithReplay atomically captures the replay tail AND registers a new
+// live subscriber under a SINGLE mu hold, closing the WR-03 replay/register
+// seam. Previously ReplayFrom and Register took the lock separately, so a
+// Broadcast in the gap appended-and-dispatched an event to the already-
+// registered subscribers (not yet including this connection) while that same
+// event was past the replay cursor — the event was therefore neither replayed
+// nor delivered live (a silent gap that breaks SC-1's gap-free reconnect).
+//
+// Because appendRing (in Broadcast) and this snapshot+insert both hold mu, any
+// concurrent Broadcast is serialized entirely before (its event lands in the
+// returned tail) or entirely after (this subscriber is registered and receives
+// it live) — no event can slip through the seam.
+//
+// When hasLastEventID is false (first connect), tail is nil and inRing is true.
+// When inRing is false (lastEventID aged out of the ring), tail is nil and the
+// caller signals resync; the subscriber is still registered live in every case
+// (matching the pre-fix "resync THEN register live" and "replay THEN register
+// live" behavior), so registration is atomic regardless of the replay outcome.
+//
+// The same supersede-old-connection semantics as Register apply (WR-01).
+func (r *subscriberRegistry) RegisterWithReplay(machineID string, lastEventID uint64, hasLastEventID bool) (*subscriber, []fanoutEvent, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	var tail []fanoutEvent
+	inRing := true
+	if hasLastEventID {
+		tail, inRing = r.replayTailLocked(lastEventID)
+	}
+
+	// Supersede any existing connection for the same CommonName (WR-01).
+	if prev, ok := r.subs[machineID]; ok {
+		close(prev.done)
+		delete(r.subs, machineID)
+	}
+
+	sub := &subscriber{
+		id:   machineID,
+		ch:   make(chan fanoutEvent, subscriberChanBuffer),
+		done: make(chan struct{}),
+	}
+	r.subs[machineID] = sub
+	return sub, tail, inRing
 }
 
 // Broadcast fans out env to every currently-registered subscriber.
