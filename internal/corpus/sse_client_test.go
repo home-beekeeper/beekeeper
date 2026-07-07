@@ -69,7 +69,7 @@ func TestSSESubscribeReconnectResumesLastEventID(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		SSESubscribe(ctx, cfg, func(env PushEnvelope, id string) {
+		SSESubscribe(ctx, cfg, func(data []byte, id string) {
 			idsMu.Lock()
 			ids = append(ids, id)
 			idsMu.Unlock()
@@ -125,7 +125,7 @@ func TestSSESubscribeReturnsOnContextCancel(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		SSESubscribe(ctx, cfg, func(PushEnvelope, string) {})
+		SSESubscribe(ctx, cfg, func([]byte, string) {})
 		close(done)
 	}()
 
@@ -137,6 +137,69 @@ func TestSSESubscribeReturnsOnContextCancel(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("SSESubscribe did not return promptly after ctx cancellation during backoff")
+	}
+}
+
+// TestSSESubscribeDeliversRawFrameBytes proves the Phase 35 raw-bytes seam:
+// onEvent receives the frame's raw, undecoded bytes (not a decoded
+// PushEnvelope) together with the correct event id. This is what puts the
+// hardened, fuzzed corpus.ParseReceivedEnvelope on the live receive path
+// instead of an unbounded json.Unmarshal inside the transport layer.
+func TestSSESubscribeDeliversRawFrameBytes(t *testing.T) {
+	const rawJSON = `{"signature":{"package_or_extension_id":"npm:raw-bytes-probe"}}`
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/events", func(w http.ResponseWriter, r *http.Request) {
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			t.Fatal("test server ResponseWriter does not support flushing")
+		}
+		fmt.Fprintf(w, "id: raw-1\ndata: %s\n\n", rawJSON)
+		flusher.Flush()
+		// Let the handler return naturally; the test cancels ctx from
+		// within onEvent once the frame has been observed.
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	origFn := sseNewClientFn
+	sseNewClientFn = func(cfg PushClientConfig) (*http.Client, error) {
+		return srv.Client(), nil
+	}
+	defer func() { sseNewClientFn = origFn }()
+
+	cfg := PushClientConfig{AggregatorURL: srv.URL}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	var mu sync.Mutex
+	var gotData []byte
+	var gotID string
+
+	done := make(chan struct{})
+	go func() {
+		SSESubscribe(ctx, cfg, func(data []byte, id string) {
+			mu.Lock()
+			gotData = append([]byte(nil), data...)
+			gotID = id
+			mu.Unlock()
+			cancel()
+		})
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("SSESubscribe did not return within 10s of ctx cancellation")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gotID != "raw-1" {
+		t.Errorf("onEvent event id = %q, want %q", gotID, "raw-1")
+	}
+	if string(gotData) != rawJSON {
+		t.Errorf("onEvent data = %q, want the raw undecoded frame bytes %q", gotData, rawJSON)
 	}
 }
 

@@ -77,7 +77,7 @@ func growBackoff(d, max time.Duration) time.Duration {
 
 // SSESubscribe dials {cfg.AggregatorURL}/api/v1/events over the mTLS
 // connection built by sseNewClientFn and streams Server-Sent Events, invoking
-// onEvent(env, id) for each successfully parsed PushEnvelope frame.
+// onEvent(data, id) with the RAW frame bytes for each received frame.
 //
 // PUSH-04: this is an OUTBOUND-only, NAT-transparent subscription — the
 // machine dials the aggregator, never the reverse, so an enrolled machine
@@ -93,11 +93,16 @@ func growBackoff(d, max time.Duration) time.Duration {
 //
 // lastEventID is kept in-memory only for this phase (34-RESEARCH Open
 // Question 3): it does NOT survive a process restart. This function is
-// TRANSPORT ONLY — onEvent must not perform verification or actuation
-// (T-34-16; Phase 35 owns that).
+// TRANSPORT ONLY (T-34-16): it never decodes, verifies, or actuates on a
+// frame's contents — a zero-length frame is still delivered to onEvent, never
+// silently dropped. Phase 35 relocated the decode boundary to
+// corpus.ParseReceivedEnvelope (the fuzzed, bounds-checked parser), called by
+// the receive-side actuator (cmd/beekeeper's ReceiveAndActuate) that onEvent
+// is wired to — this closes the gap where the transport layer's unbounded
+// json.Unmarshal, not the fuzzed parser, was the live decode boundary.
 //
 // SSESubscribe blocks and returns only when ctx is cancelled.
-func SSESubscribe(ctx context.Context, cfg PushClientConfig, onEvent func(env PushEnvelope, eventID string)) {
+func SSESubscribe(ctx context.Context, cfg PushClientConfig, onEvent func(data []byte, eventID string)) {
 	lastEventID := ""
 	backoff := time.Second
 	const maxBackoff = 30 * time.Second
@@ -155,15 +160,12 @@ func SSESubscribe(ctx context.Context, cfg PushClientConfig, onEvent func(env Pu
 		backoff = time.Second
 
 		scanSSEEvents(resp.Body, func(id string, data []byte) {
-			var env PushEnvelope
-			if len(data) == 0 {
-				// A frame with no data (e.g. a bare `event: resync`) still
-				// surfaces to onEvent below with a zero-value envelope — it is
-				// never silently dropped.
-			} else if json.Unmarshal(data, &env) != nil {
-				return // malformed frame — skip, never crash the stream
-			}
-			onEvent(env, id)
+			// Transport-only (T-34-16): hand the raw frame bytes straight to
+			// onEvent — decode/verify/actuate now live downstream in
+			// corpus.ParseReceivedEnvelope + the receive-side actuator. A
+			// zero-length frame (e.g. a bare `event: resync`) still surfaces
+			// to onEvent, never silently dropped.
+			onEvent(data, id)
 			if id != "" {
 				lastEventID = id
 			}
