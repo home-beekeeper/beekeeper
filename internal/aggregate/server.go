@@ -195,6 +195,11 @@ func Start(ctx context.Context, cfg Config) error {
 		seenNonces:    newSeenNonceSet(),
 		orgSigningKey: orgPriv,
 	}
+	// subscribers (AGG-05/AGG-06) depends on orgSigningKey and store having
+	// already been loaded above — constructed as a separate field assignment
+	// (rather than inline in the struct literal) purely for readability; no
+	// other ordering constraint applies.
+	s.subscribers = newSubscriberRegistry(orgPriv, orgSignerIssuer, store.IsRevoked)
 
 	mux := http.NewServeMux()
 	// Unauthenticated: pre-enrollment machines fetch the CA cert for fingerprint check.
@@ -209,6 +214,13 @@ func Start(ctx context.Context, cfg Config) error {
 	// mTLS required: org public key distribution (AGG-05 Gap 1) — only an
 	// enrolled, non-revoked machine may learn the org public key.
 	mux.HandleFunc("GET /api/v1/org-key", requireClientCert(s.handleOrgKey))
+	// mTLS required: outbound SSE fan-out stream (AGG-05) — Last-Event-ID
+	// reconnect/resync; only an enrolled, non-revoked machine may subscribe.
+	mux.HandleFunc("GET /api/v1/events", requireClientCert(s.handleEvents))
+	// mTLS required: signed whole-fleet state snapshot (AGG-06) — the
+	// deliberate backstop for a Last-Event-ID that has aged out of the
+	// bounded ring (or a machine that was offline entirely).
+	mux.HandleFunc("GET /api/v1/state", requireClientCert(s.handleState))
 
 	srv := &http.Server{
 		Addr:      cfg.effectiveListenAddr(),

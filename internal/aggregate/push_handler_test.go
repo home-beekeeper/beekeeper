@@ -31,11 +31,12 @@ import (
 // ---------------------------------------------------------------------------
 
 // startPushAggServer builds a *server with the fleet store, rate limiter,
-// and seen-nonce set wired in (mirroring server.go's Start), registers all
-// four routes including POST /api/v1/push, and starts a TLS listener on a
-// random port. This is distinct from server_test.go's startAggServer (which
-// predates plan 33-05 and does not wire push state) so this file makes no
-// change to that helper's existing callers.
+// seen-nonce set, org signing key, and subscriber registry all wired in
+// (mirroring server.go's Start), registers all six routes including
+// POST /api/v1/push, GET /api/v1/events, and GET /api/v1/state, and starts a
+// TLS listener on a random port. This is distinct from server_test.go's
+// startAggServer (which predates plan 33-05 and does not wire push state) so
+// this file makes no change to that helper's existing callers.
 func startPushAggServer(t *testing.T, tc *testCerts) (addr string, agg *server) {
 	t.Helper()
 
@@ -57,22 +58,32 @@ func startPushAggServer(t *testing.T, tc *testCerts) (addr string, agg *server) 
 		t.Fatalf("LoadStore: %v", err)
 	}
 
-	agg = &server{
-		cfg:         tc.cfg,
-		caCertPEM:   caCertPEM,
-		caCertDER:   caCertDER,
-		caPriv:      caPriv,
-		store:       store,
-		fleet:       NewFleetStore(),
-		rateLimiter: newMachineRateLimiter(defaultPushRate, defaultPushBurst),
-		seenNonces:  newSeenNonceSet(),
+	orgKeyPath := filepath.Join(tc.dir, "org-signing-push.key")
+	orgPriv, err := corpus.LoadOrCreateSigningKey(orgKeyPath)
+	if err != nil {
+		t.Fatalf("corpus.LoadOrCreateSigningKey: %v", err)
 	}
+
+	agg = &server{
+		cfg:           tc.cfg,
+		caCertPEM:     caCertPEM,
+		caCertDER:     caCertDER,
+		caPriv:        caPriv,
+		store:         store,
+		fleet:         NewFleetStore(),
+		rateLimiter:   newMachineRateLimiter(defaultPushRate, defaultPushBurst),
+		seenNonces:    newSeenNonceSet(),
+		orgSigningKey: orgPriv,
+	}
+	agg.subscribers = newSubscriberRegistry(orgPriv, orgSignerIssuer, store.IsRevoked)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/ca.crt", agg.handleGetCACert)
 	mux.HandleFunc("POST /api/v1/enroll", agg.handleEnroll)
 	mux.HandleFunc("GET /api/v1/whoami", requireClientCert(agg.handleWhoami))
 	mux.HandleFunc("POST /api/v1/push", requireClientCert(agg.handlePush))
+	mux.HandleFunc("GET /api/v1/events", requireClientCert(agg.handleEvents))
+	mux.HandleFunc("GET /api/v1/state", requireClientCert(agg.handleState))
 
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

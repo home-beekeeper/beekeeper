@@ -131,6 +131,16 @@ func (s *server) handlePush(w http.ResponseWriter, r *http.Request) {
 		cn,
 	)
 
+	// AGG-05: fan out to subscribers. Fire-and-forget — Broadcast dispatches
+	// per-subscriber delivery on its own bounded pool/goroutines and returns
+	// immediately, so this never delays or blocks the submitter's response
+	// below (34-RESEARCH.md anti-pattern: never gate the push response on
+	// fan-out delivery). Nil-guarded so test harnesses that don't construct
+	// a subscriber registry keep working unchanged.
+	if s.subscribers != nil {
+		s.subscribers.Broadcast(env, outcome)
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
 		SourceCount    int    `json:"source_count"`
