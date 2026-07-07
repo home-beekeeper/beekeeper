@@ -115,7 +115,7 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 
 - [x] **Phase 32: Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate** - Three-key model, org CA + per-machine enrollment certs, aggregator TLS gate, nonce wire-format fix before any transport code (completed 2026-07-01)
 - [x] **Phase 33: Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate** - Signed push, aggregator verify + fleet corroboration, per-machine rate-limiting, aggregator-side action_hint string check + fuzz gate (completed 2026-07-06)
-- [ ] **Phase 34: Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot** - SSE fan-out, org re-sign per machine, bounded worker pool, signed offline catch-up state snapshot
+- [x] **Phase 34: Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot** - SSE fan-out, org re-sign per machine, bounded worker pool, signed offline catch-up state snapshot (completed 2026-07-07)
 - [ ] **Phase 35: Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring** - Four-step containment arm, durable bbolt nonce store, independent corroboration, receiver fuzz gate, FRB-05 overlay wiring
 - [ ] **Phase 36: End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit** - Two-machine E2E release gate, THREAT-MODEL honest framing, blast-radius audit before any public announcement
 
@@ -177,7 +177,7 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 
 > Route-prefix note (locked during planning): the two streaming/catch-up endpoints ship at `/api/v1/events` and `/api/v1/state` (plus `/api/v1/org-key` for Gap-1 org-key distribution) — the `/v1/...` wording above is shorthand; every shipped aggregator route uses the `/api/v1/` prefix.
 
-**Plans**: 3/4 plans executed
+**Plans**: 4/4 plans complete
 **Wave 1**
 
 - [x] 34-01-PLAN.md — Org-signing foundation: corpus.SignEnvelopeWithIssuer + aggregate signer + `GET /api/v1/org-key` (Gap 1) [AGG-05] (wave 1)
@@ -189,7 +189,7 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 
 **Wave 3** *(blocked on Wave 2 completion)*
 
-- [ ] 34-03-PLAN.md — SSE `GET /api/v1/events` + signed `GET /api/v1/state` + FleetStore.Snapshot + handlePush broadcast trigger [AGG-05, AGG-06] (wave 3)
+- [x] 34-03-PLAN.md — SSE `GET /api/v1/events` + signed `GET /api/v1/state` + FleetStore.Snapshot + handlePush broadcast trigger [AGG-05, AGG-06] (wave 3)
 
 ### Phase 35: Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring
 
@@ -279,6 +279,6 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 | 31. Test, Coverage & E2E + CI Matrix (Gate 2 after) | v1.5.0 | 1/1 | Complete — **Gate 2 PASSED** (maintainer-signed v1.1.0 tag) | 2026-06-22 |
 | 32. Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | v1.6.0 | 5/5 | Complete    | 2026-07-01 |
 | 33. Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | v1.6.0 | 6/6 | Complete    | 2026-07-06 |
-| 34. Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | v1.6.0 | 3/4 | In Progress|  |
+| 34. Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | v1.6.0 | 4/4 | Complete   | 2026-07-07 |
 | 35. Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | v1.6.0 | 0/TBD | Not started | - |
 | 36. End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit | v1.6.0 | 0/TBD | Not started | - |

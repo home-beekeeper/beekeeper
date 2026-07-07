@@ -4,17 +4,17 @@ milestone: v1.6.0
 milestone_name: "Corpus Flywheel / Team-Enterprise First Responder"
 current_phase: 34
 current_phase_name: Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot
-status: executing
+status: verifying
 stopped_at: Completed 34-04-PLAN.md
-last_updated: "2026-07-07T06:46:35.212Z"
+last_updated: "2026-07-07T08:45:11.715Z"
 last_activity: 2026-07-06
 last_activity_desc: Phase 34 execution started
 progress:
   total_phases: 5
-  completed_phases: 2
+  completed_phases: 3
   total_plans: 15
-  completed_plans: 14
-  percent: 40
+  completed_plans: 15
+  percent: 60
 ---
 
 # Project State
@@ -32,7 +32,7 @@ See: .planning/PROJECT.md (updated 2026-06-22 -- v1.5.0 milestone close)
 
 Phase: 34 (Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot) — EXECUTING
 Plan: 4 of 4
-Status: Ready to execute
+Status: Phase complete — ready for verification
 Last activity: 2026-07-06 — Phase 34 execution started
 
 ## Phase Summary (v1.6.0 — Corpus Flywheel / Team-Enterprise First Responder)
@@ -41,7 +41,7 @@ Last activity: 2026-07-06 — Phase 34 execution started
 |-------|------|--------------|--------|
 | 32 | Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | ENROLL-01..05, AGG-01, AGG-02, PUSH-01 | ✅ Complete & verified & secured 2026-07-01 (5 plans; verifier 8/8 — ENROLL-01 config→server token gap caught + closed `1ce8d02`; secure-phase 17/17 threats closed, ASVS L2) |
 | 33 | Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | PUSH-02, PUSH-03, AGG-03, AGG-04, AGG-07, SDEF-02 | Planned & verified (6 plans, 2 waves; plan-checker PASSED 0 blockers) |
-| 34 | Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | AGG-05, AGG-06, PUSH-04, PUSH-06 | Not started |
+| 34 | Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | AGG-05, AGG-06, PUSH-04, PUSH-06 | ✅ Code complete 2026-07-07 (4/4 plans; 34-01 org-key endpoint + signer.SignEnvelopeWithIssuer; 34-02 subscriber registry + bounded pool + replay ring; 34-03 GET /api/v1/events SSE + signed GET /api/v1/state + push→broadcast wiring; 34-04 machine SSE client + org-key pinning + daemon wiring. Ready for /gsd-verify-work — race-detector verification of concurrent fan-out paths deferred to CI, no cgo toolchain on this dev machine) |
 | 35 | Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | PUSH-05, ACT-01..06, SDEF-01 | Not started |
 | 36 | End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit | SDEF-03..06 | Not started |
 
@@ -232,6 +232,7 @@ Recent decisions from Phase 07 (v1.2.0 — Sensitive-Path Runtime Enforcement):
 - [Phase ?]: Phase 34-04: the long-lived SSE goroutine is hosted by the persistent `catalogs watch` foreground daemon (holds signal.NotifyContext), not the scheduled one-shot `catalogs sync` -- confirmed correct during execution
 - [Phase ?]: Phase 34-04: lastEventID is kept in-memory only this phase (no durable sidecar); a process restart resumes live rather than replaying, per 34-RESEARCH Open Question 3
 - [Phase ?]: Phase 34-04: scanSSEEvents surfaces an event: resync frame to onEvent without special-casing it, keeping the parser transport-only (T-34-16)
+- [Phase ?]: Phase 34-03: server.subscribers field declared during Task 2 (compilation dependency) though semantically owned by Task 3 wiring; handleState uses a plain whole-body ed25519.Sign detached signature, not corpus.SignEnvelopeWithIssuer, since the state snapshot is not a PushEnvelope
 
 ### Open Research Flags (v1.2.0)
 
@@ -266,6 +267,7 @@ Recent decisions from Phase 07 (v1.2.0 — Sensitive-Path Runtime Enforcement):
 | Phase 34 P01 | 40min | 3 tasks | 8 files |
 | Phase 34 P02 | 13min | 2 tasks | 2 files |
 | Phase 34 P04 | 20min | 3 tasks | 7 files |
+| Phase 34 P03 | 80min | 3 tasks | 9 files |
 
 ## Deferred Items
 
@@ -321,7 +323,7 @@ Items acknowledged and carried forward:
 
 ## Session Continuity
 
-Last session: 2026-07-07T06:46:35.119Z
+Last session: 2026-07-07T08:35:52.758Z
 
 Last session: 2026-06-25 (RESUMED via /gsd-resume-work → post-v1.5.0 maintenance close-out + a SECURITY ROTATION). Processed the 2026-06-24 `HANDOFF.json` (all 10 docs/web maintenance tasks already shipped via auto-merge PRs to both repos). Maintainer direction: "prep, activate and sign release" then later "rotate now / hold v1.1.2". Actions: **(1) Git reconciled** — ff local main `9ca2f7c`→`95d8b0e`, pruned 7 merged local branches (docs/*, fix/hook-abspath-failclose, ci/branch-ruleset, feat/install-posture-foundation); consumed the stale HANDOFF.json + root `.continue-here.md` (they lived only on the deleted docs branch). **(2) v1.1.2 cut + SSH-signed** at `95d8b0e` (carries hook fail-close fix #23 `855e6bc` + ruleset #8 + docs #24-28); `git tag -v` GOOD sig; **HELD, NOT pushed** (maintainer chose hold). **(3) Local activation** — swapped the live hook binary `%LOCALAPPDATA%/beekeeper/bin/beekeeper.exe` from v1.1.1(`9ca2f7c`)→v1.1.2(`95d8b0e`) (backup `.v1.1.1.bak`); settings.json was already abspath-correct; live block test passes (exit 2, `/.ssh/` deny). The hook fix is now ACTIVE on this machine. (Self-protection BLOCKED an agent read of `%APPDATA%/beekeeper/state.json` — working as designed; the binary under LOCALAPPDATA/bin was NOT protected, swap succeeded.) **(4) Answered: the periodic `beekeeper.exe`** the maintainer saw = the catalog-sync daemon (`catalogs daemon status`: installed, current-user schtasks, hourly `catalogs sync`); benign. **(5) SECURITY FINDING + FIX (PR #29):** investigating the (safe, documented) `beekeeper-self` feed 404 surfaced that the embedded PROD verify key `e09f12f0` (selfkey.go) was the PUBLIC HALF of the committed test private key in `selfcatalog_test.go` → the self-catalog signing key was effectively public (anyone with a repo clone could forge a feed), breaking T-09-12. Latent (no feed ever published → channel only ever degraded safely; did NOT publish a theater feed). ROTATED on branch `fix/self-catalog-key-rotation` (`c49c40a`, off `95d8b0e`) → **PR #29 OPEN**: new maintainer-held prod key `18ecb3f8...` (private key generated via a keygen ceremony, stored OUTSIDE the repo at `C:/Users/Bantu/beekeeper-self-catalog-PRIVATE.key` — MUST be backed up), independent test key `5d5d0314...` (tests verify against `testSelfPubKey`, fixtures re-signed), THREAT-MODEL §6 corrected. Full `go test ./...` green (27 pkgs). Memory written: [[self-catalog-key-rotation]]. **Feed publish DEFERRED** by design — the feed is a single global resource fetched by every binary version; a new-key feed `FailClosed`-bricks all pre-rotation binaries, so ship the rotated key + migrate first. **MAINTAINER NEXT (decisions): (a) merge PR #29** (security rotation; main is protected → required CI); **(b) v1.1.2 push** — push the held tag OR supersede with v1.1.3 cut from main-after-#29-merge (which includes the hook fix `95d8b0e` + the rotation in one release); **(c)** after a release publishes, bump the `@v1.1.1`→`@vNEW` go-install doc pins in BOTH repos (release-runbook every-release checklist) + web badges/changelog; **(d)** enable GitHub immutable-releases / tag-protection; **(e)** optional `beekeeper uninstall` one-shot (product gap). Scratch ceremony tools (NOT committed): `C:/Users/Bantu/{keygen,selfsign}.exe`. No GSD phase work; v1.5.0 remains shipped/archived; v1.1.0 Pollen still PARKED.
 
