@@ -244,8 +244,9 @@ func newAggregateRevokeCmd() *cobra.Command {
 		Long: `Mark a machine's enrollment as revoked in the enrolled-machines registry.
 
 The machine's cert is NOT immediately invalid (Go's stdlib TLS does not auto-check
-CRLs), but the aggregator's /api/v1/whoami endpoint will return 403 for revoked
-machines after the aggregator reloads — or on the next restart.
+CRLs), but a running aggregator re-reads the registry on a short interval and will
+begin returning 403 for the revoked machine — and stop fanning out to its live SSE
+stream — within a few seconds, without needing a restart.
 
 Future: CRL distribution to make revocation propagate to all enrolled machines
 during mTLS handshake (deferred to the hardening band).`,
@@ -279,7 +280,7 @@ during mTLS handshake (deferred to the hardening band).`,
 			}
 
 			fmt.Fprintf(cmd.OutOrStdout(),
-				"Machine %q revoked at %s.\nThe aggregator will reject this machine on next request or restart.\n",
+				"Machine %q revoked at %s.\nA running aggregator will pick this up within a few seconds (or on next restart).\n",
 				machineID, now.Format(time.RFC3339))
 			return nil
 		},

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -17,6 +18,14 @@ import (
 
 	"github.com/home-beekeeper/beekeeper/internal/corpus"
 )
+
+// revocationReloadInterval is how often the running aggregator re-reads the
+// durable enrolled-machines store to pick up revocations written by the
+// out-of-process `beekeeper aggregate revoke` CLI (WR-02). Bounded so a
+// mid-stream revocation takes effect promptly (within one interval) rather than
+// only on restart. Package-local const — mirrors the maxPushEnvelopeAgeSec /
+// fanoutRingCapacity convention (no per-org configurability requested).
+const revocationReloadInterval = 5 * time.Second
 
 // server holds the shared state for the aggregator HTTP handlers.
 // It is constructed once in Start and referenced by all handler closures.
@@ -227,6 +236,29 @@ func Start(ctx context.Context, cfg Config) error {
 		Handler:   mux,
 		TLSConfig: tlsCfg,
 	}
+
+	// WR-02: observe out-of-process revocations. The `beekeeper aggregate
+	// revoke` CLI writes the enrolled-machines file from a SEPARATE process; the
+	// running server holds its own in-memory Store loaded once above, so without
+	// this a mid-stream revocation would only take effect on restart (defeating
+	// the per-dispatch isRevoked re-check on the long-lived SSE fan-out path).
+	// Re-read the durable store's revocation set on a bounded interval and apply
+	// it union-only (fail-closed: reloads can only add revocations). No new
+	// external dependency — a plain time.Ticker.
+	go func() {
+		ticker := time.NewTicker(revocationReloadInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := store.ReloadRevocations(); err != nil {
+					log.Printf("aggregate: revocation reload: %v", err)
+				}
+			}
+		}
+	}()
 
 	// Wire context cancellation to graceful shutdown.
 	go func() {

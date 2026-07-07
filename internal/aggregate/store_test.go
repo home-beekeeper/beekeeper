@@ -133,3 +133,94 @@ func TestRevokePersists(t *testing.T) {
 		t.Error("Revoke of unknown machine should return an error")
 	}
 }
+
+// TestReloadRevocationsObservesOutOfProcessRevoke verifies WR-02: a running
+// server's in-memory Store observes a revocation written by a SEPARATE process
+// (the `beekeeper aggregate revoke` CLI, modelled here as a second Store on the
+// same file) after ReloadRevocations, without a restart.
+func TestReloadRevocationsObservesOutOfProcessRevoke(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "enrolled-machines.json")
+
+	// The running server's store enrolls a machine (active).
+	server, err := aggregate.LoadStore(storePath)
+	if err != nil {
+		t.Fatalf("LoadStore (server): %v", err)
+	}
+	if err := server.Add(aggregate.EnrolledMachine{
+		MachineID:  "machine-live",
+		EnrolledAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if server.IsRevoked("machine-live") {
+		t.Fatal("pre-revocation: server store should not report revoked")
+	}
+
+	// A separate process (the CLI) loads the same file and revokes the machine.
+	cli, err := aggregate.LoadStore(storePath)
+	if err != nil {
+		t.Fatalf("LoadStore (cli): %v", err)
+	}
+	if err := cli.Revoke("machine-live", time.Now().UTC()); err != nil {
+		t.Fatalf("cli Revoke: %v", err)
+	}
+
+	// The running server does not observe it until it reloads.
+	if server.IsRevoked("machine-live") {
+		t.Fatal("server observed the CLI revocation before reload — impossible without reload wiring")
+	}
+
+	if err := server.ReloadRevocations(); err != nil {
+		t.Fatalf("ReloadRevocations: %v", err)
+	}
+	if !server.IsRevoked("machine-live") {
+		t.Error("after ReloadRevocations the server store must report machine-live revoked")
+	}
+}
+
+// TestReloadRevocationsIsUnionOnlyAndFailClosed verifies ReloadRevocations
+// never clears an existing in-memory revocation and never drops an in-memory
+// machine absent from disk — revocation is monotonic (fail-closed).
+func TestReloadRevocationsIsUnionOnlyAndFailClosed(t *testing.T) {
+	dir := t.TempDir()
+	storePath := filepath.Join(dir, "enrolled-machines.json")
+
+	// Disk holds a single active machine.
+	disk, err := aggregate.LoadStore(storePath)
+	if err != nil {
+		t.Fatalf("LoadStore (disk): %v", err)
+	}
+	if err := disk.Add(aggregate.EnrolledMachine{MachineID: "on-disk", EnrolledAt: time.Now().UTC()}); err != nil {
+		t.Fatalf("Add on-disk: %v", err)
+	}
+
+	// The server's in-memory store has a DIFFERENT machine, already revoked,
+	// that is not represented on disk.
+	server, err := aggregate.LoadStore(storePath)
+	if err != nil {
+		t.Fatalf("LoadStore (server): %v", err)
+	}
+	revokedAt := time.Now().UTC()
+	if err := server.Add(aggregate.EnrolledMachine{
+		MachineID:  "mem-only",
+		EnrolledAt: revokedAt,
+		RevokedAt:  &revokedAt,
+	}); err != nil {
+		t.Fatalf("Add mem-only: %v", err)
+	}
+	// Note: server.Add just rewrote the file to include mem-only. Rewrite disk
+	// content back to only the active machine to model a divergent durable file.
+	if err := disk.Save(); err != nil {
+		t.Fatalf("disk Save: %v", err)
+	}
+
+	if err := server.ReloadRevocations(); err != nil {
+		t.Fatalf("ReloadRevocations: %v", err)
+	}
+
+	// The in-memory revocation must survive even though disk does not list it.
+	if !server.IsRevoked("mem-only") {
+		t.Error("ReloadRevocations cleared an in-memory revocation (must be union-only, fail-closed)")
+	}
+}

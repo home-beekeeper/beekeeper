@@ -163,3 +163,57 @@ func (s *Store) IsRevoked(id string) bool {
 	m, ok := s.machines[id]
 	return ok && m.RevokedAt != nil
 }
+
+// ReloadRevocations re-reads the on-disk enrolled-machines file and applies any
+// revocations found there to the in-memory store, so a running aggregator
+// observes revocations written by the out-of-process `beekeeper aggregate
+// revoke` CLI (WR-02) without a restart.
+//
+// It is deliberately UNION-ONLY and fail-closed:
+//   - a machine marked revoked on disk becomes revoked in memory (either by
+//     stamping RevokedAt on a known machine or by inserting a disk-only revoked
+//     record);
+//   - it NEVER clears an existing in-memory revocation, and NEVER deletes an
+//     in-memory machine that is absent from disk. Revocation is monotonic —
+//     reloading can only ever add revocations, never undo them — so a stale or
+//     racing read can never re-enable a revoked machine.
+//
+// An absent file is not an error (nothing enrolled yet). A read/parse error is
+// returned so the caller can log it, but the in-memory state is left intact
+// (the previously-known revocations remain in force — fail-closed).
+func (s *Store) ReloadRevocations() error {
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("aggregate: ReloadRevocations: read %q: %w", s.path, err)
+	}
+
+	var machines []EnrolledMachine
+	if err := json.Unmarshal(data, &machines); err != nil {
+		return fmt.Errorf("aggregate: ReloadRevocations: parse %q: %w", s.path, err)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, disk := range machines {
+		if disk.RevokedAt == nil {
+			continue // only revocations are applied; enrollments are owned in-memory
+		}
+		existing, ok := s.machines[disk.MachineID]
+		if !ok {
+			// Machine known only on disk (e.g. revoked in a config the running
+			// server did not enroll) — record it as revoked. Fail-closed:
+			// knowing about an extra revoked machine can only ever deny, never
+			// grant.
+			s.machines[disk.MachineID] = disk
+			continue
+		}
+		if existing.RevokedAt == nil {
+			existing.RevokedAt = disk.RevokedAt
+			s.machines[disk.MachineID] = existing
+		}
+	}
+	return nil
+}
