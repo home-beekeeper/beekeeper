@@ -22,22 +22,26 @@ func neverRevoked(string) bool { return false }
 func TestSubscriberRegistryRegisterReturnsDistinctBufferedChannels(t *testing.T) {
 	r := newSubscriberRegistry(nil, "org", neverRevoked)
 
-	ch1 := r.Register("m1")
-	ch2 := r.Register("m2")
+	sub1 := r.Register("m1")
+	sub2 := r.Register("m2")
 
-	if ch1 == ch2 {
+	if sub1.ch == sub2.ch {
 		t.Fatal("Register returned the same channel for two distinct machine IDs")
 	}
-	if cap(ch1) != subscriberChanBuffer {
-		t.Errorf("cap(ch1) = %d, want %d", cap(ch1), subscriberChanBuffer)
+	if cap(sub1.ch) != subscriberChanBuffer {
+		t.Errorf("cap(sub1.ch) = %d, want %d", cap(sub1.ch), subscriberChanBuffer)
 	}
 }
 
-func TestSubscriberRegistryDeregisterRemovesAndClosesChannel(t *testing.T) {
+// TestSubscriberRegistryDeregisterRemovesAndSignalsDone verifies CR-01: after
+// Deregister the machine is removed from the map and its done channel is
+// closed (the teardown signal), while its delivery channel is NOT closed —
+// closing ch is precisely the send-on-closed-channel panic CR-01 removes.
+func TestSubscriberRegistryDeregisterRemovesAndSignalsDone(t *testing.T) {
 	r := newSubscriberRegistry(nil, "org", neverRevoked)
 
-	ch := r.Register("m1")
-	r.Deregister("m1")
+	sub := r.Register("m1")
+	r.Deregister(sub)
 
 	r.mu.Lock()
 	_, stillPresent := r.subs["m1"]
@@ -46,16 +50,36 @@ func TestSubscriberRegistryDeregisterRemovesAndClosesChannel(t *testing.T) {
 		t.Error("Deregister did not remove the machine from the subs map")
 	}
 
-	if v, ok := <-ch; ok {
-		t.Errorf("expected ch to be closed after Deregister, got value %+v", v)
+	select {
+	case <-sub.done:
+		// expected: done is closed to signal teardown.
+	default:
+		t.Error("expected sub.done to be closed after Deregister")
+	}
+
+	// sub.ch must NOT be closed (CR-01): a closed-channel receive would read
+	// back ok=false immediately; instead the buffered channel is simply empty.
+	select {
+	case v, ok := <-sub.ch:
+		t.Errorf("expected sub.ch to be open+empty after Deregister, got value %+v ok=%v", v, ok)
+	default:
+		// expected: open and empty.
 	}
 }
 
 func TestSubscriberRegistryDeregisterUnknownMachineIsNoOp(t *testing.T) {
 	r := newSubscriberRegistry(nil, "org", neverRevoked)
 
-	// Must not panic on a machine that was never registered.
-	r.Deregister("never-registered")
+	// Must not panic (and must not close done) on a subscriber that is not the
+	// current registered instance for its id.
+	orphan := &subscriber{id: "never-registered", ch: make(chan fanoutEvent), done: make(chan struct{})}
+	r.Deregister(orphan)
+
+	select {
+	case <-orphan.done:
+		t.Error("Deregister closed done for a subscriber that was not registered")
+	default:
+	}
 }
 
 // --- ring buffer: bounded eviction + ReplayFrom ---
@@ -221,7 +245,7 @@ func TestFanoutBroadcastUsesOutcomeNotSubmitterClaimedValues(t *testing.T) {
 	}
 
 	r := newSubscriberRegistry(orgPriv, orgSignerIssuer, neverRevoked)
-	ch := r.Register("m1")
+	sub := r.Register("m1")
 
 	env := testFanoutEnvelope()
 	env.ConfidenceTier = "watch" // submitter-claimed, must be overridden
@@ -230,7 +254,7 @@ func TestFanoutBroadcastUsesOutcomeNotSubmitterClaimedValues(t *testing.T) {
 
 	r.Broadcast(env, outcome)
 
-	ev := recvFanoutEventWithin(t, ch, 2*time.Second, "m1")
+	ev := recvFanoutEventWithin(t, sub.ch, 2*time.Second, "m1")
 	if ev.env.ConfidenceTier != outcome.ConfidenceTier {
 		t.Errorf("ConfidenceTier = %q, want outcome's %q", ev.env.ConfidenceTier, outcome.ConfidenceTier)
 	}
@@ -249,14 +273,14 @@ func TestFanoutFreshNoncePerMachine(t *testing.T) {
 	}
 
 	r := newSubscriberRegistry(orgPriv, orgSignerIssuer, neverRevoked)
-	ch1 := r.Register("m1")
-	ch2 := r.Register("m2")
+	sub1 := r.Register("m1")
+	sub2 := r.Register("m2")
 
 	outcome := policy.CorroborationOutcome{SourceCount: 2, ConfidenceTier: "enforce"}
 	r.Broadcast(testFanoutEnvelope(), outcome)
 
-	ev1 := recvFanoutEventWithin(t, ch1, 2*time.Second, "m1")
-	ev2 := recvFanoutEventWithin(t, ch2, 2*time.Second, "m2")
+	ev1 := recvFanoutEventWithin(t, sub1.ch, 2*time.Second, "m1")
+	ev2 := recvFanoutEventWithin(t, sub2.ch, 2*time.Second, "m2")
 
 	if ev1.env.Signing == nil || ev2.env.Signing == nil {
 		t.Fatal("expected both delivered events to carry a populated Signing block")
@@ -284,12 +308,12 @@ func TestFanoutPoolBoundedSaturationDoesNotBlock(t *testing.T) {
 
 	r := newSubscriberRegistry(orgPriv, orgSignerIssuer, neverRevoked)
 
-	slowCh := r.Register("slow")
+	slow := r.Register("slow")
 	// Pre-fill the slow subscriber's channel to capacity so it behaves like
 	// a non-draining reader: any delivery attempt to it must be a
 	// non-blocking skip, never a block.
 	for i := 0; i < subscriberChanBuffer; i++ {
-		slowCh <- fanoutEvent{}
+		slow.ch <- fanoutEvent{}
 	}
 
 	fast1 := r.Register("fast1")
@@ -305,8 +329,8 @@ func TestFanoutPoolBoundedSaturationDoesNotBlock(t *testing.T) {
 		t.Errorf("Broadcast took %v to return, want near-instant (fire-and-forget dispatch)", elapsed)
 	}
 
-	recvFanoutEventWithin(t, fast1, 2*time.Second, "fast1")
-	recvFanoutEventWithin(t, fast2, 2*time.Second, "fast2")
+	recvFanoutEventWithin(t, fast1.ch, 2*time.Second, "fast1")
+	recvFanoutEventWithin(t, fast2.ch, 2*time.Second, "fast2")
 }
 
 // TestFanoutRevokedMidStream verifies that a subscriber revoked between
@@ -321,33 +345,80 @@ func TestFanoutRevokedMidStream(t *testing.T) {
 	revoked := map[string]bool{"m1": true}
 	r := newSubscriberRegistry(orgPriv, orgSignerIssuer, func(id string) bool { return revoked[id] })
 
-	ch := r.Register("m1")
+	sub := r.Register("m1")
 
 	outcome := policy.CorroborationOutcome{SourceCount: 1, ConfidenceTier: "watch"}
 	r.Broadcast(testFanoutEnvelope(), outcome)
 
 	select {
-	case ev, ok := <-ch:
-		// A revoked subscriber's dispatch calls Deregister, which CLOSES ch —
-		// that is the expected outcome and reads back as a closed-channel
-		// zero-value receive (ok == false), not a delivered event. Only a
-		// genuine value (ok == true) indicates an actual (incorrect) delivery.
-		if ok {
-			t.Errorf("revoked subscriber received a fan-out event: %+v", ev)
-		}
-	case <-time.After(300 * time.Millisecond):
-		// Also acceptable: dispatch hasn't run yet within the window.
+	case ev := <-sub.ch:
+		// A revoked subscriber's dispatch calls Deregister, which closes
+		// sub.done (NOT sub.ch — CR-01). No genuine event should ever be
+		// delivered on sub.ch for a revoked subscriber.
+		t.Errorf("revoked subscriber received a fan-out event: %+v", ev)
+	case <-sub.done:
+		// expected: dispatch deregistered the revoked subscriber, closing done.
+	case <-time.After(2 * time.Second):
+		t.Error("revoked subscriber was not deregistered (done never closed) after broadcast dispatch")
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		r.mu.Lock()
-		_, present := r.subs["m1"]
-		r.mu.Unlock()
-		if !present {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	r.mu.Lock()
+	_, present := r.subs["m1"]
+	r.mu.Unlock()
+	if present {
+		t.Error("revoked subscriber was not removed from the subs map after broadcast dispatch")
 	}
-	t.Error("revoked subscriber was not deregistered after broadcast dispatch")
+}
+
+// TestFanoutBroadcastConcurrentWithDeregisterNoPanic is the CR-01 regression
+// test: a subscriber deregistering concurrently with an in-flight Broadcast
+// must NEVER cause a send on a closed channel (which would panic an
+// un-recovered goroutine and crash the whole aggregator). Because Deregister
+// closes done (not ch) and Broadcast's dispatch selects on done, this races
+// cleanly. Run under -race in CI.
+func TestFanoutBroadcastConcurrentWithDeregisterNoPanic(t *testing.T) {
+	_, orgPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	r := newSubscriberRegistry(orgPriv, orgSignerIssuer, neverRevoked)
+
+	outcome := policy.CorroborationOutcome{SourceCount: 2, ConfidenceTier: "enforce"}
+
+	const subs = 64
+	var wg sync.WaitGroup
+
+	// Register a batch of subscribers, none of them draining their channels
+	// (so deliveries hit the buffer/skip path), then hammer Broadcast while
+	// concurrently deregistering every subscriber. The property under test is
+	// simply: no panic, and the run terminates.
+	all := make([]*subscriber, 0, subs)
+	for i := 0; i < subs; i++ {
+		all = append(all, r.Register(fmt.Sprintf("m%d", i)))
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			r.Broadcast(testFanoutEnvelope(), outcome)
+		}
+	}()
+
+	for _, sub := range all {
+		wg.Add(1)
+		go func(s *subscriber) {
+			defer wg.Done()
+			r.Deregister(s)
+		}(sub)
+	}
+
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+		// success: concurrent broadcast + deregister completed with no panic.
+	case <-time.After(10 * time.Second):
+		t.Fatal("concurrent broadcast/deregister did not complete within 10s")
+	}
 }

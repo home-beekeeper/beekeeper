@@ -129,18 +129,21 @@ func (s *server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ch := s.subscribers.Register(cn)
-	defer s.subscribers.Deregister(cn)
+	sub := s.subscribers.Register(cn)
+	defer s.subscribers.Deregister(sub)
 
 	ctx := r.Context()
 	for {
 		select {
 		case <-ctx.Done():
-			return // client disconnected — this goroutine's only exit
-		case ev, ok := <-ch:
-			if !ok {
-				return
-			}
+			return // client disconnected — a normal exit
+		case <-sub.done:
+			// Deregistered elsewhere (mid-stream revocation, or superseded by a
+			// newer connection for the same CommonName) — end the stream.
+			return
+		case ev := <-sub.ch:
+			// sub.ch is never closed (CR-01), so a receive here is always a real
+			// event; teardown arrives via sub.done / ctx.Done above.
 			if err := writeSSEFrame(w, rc, ev.seq, ev.env); err != nil {
 				return // write failed — client gone
 			}

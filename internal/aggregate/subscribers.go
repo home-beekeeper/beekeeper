@@ -85,6 +85,33 @@ func (p *fanoutPool) dispatch(subID string, deliver func()) {
 	}
 }
 
+// subscriber is one live SSE connection's delivery state.
+//
+// CR-01 (send-on-closed-channel panic): Deregister NEVER closes ch. Closing a
+// delivery channel that a still-in-flight Broadcast goroutine is about to send
+// on is a data race that panics an un-recovered background goroutine and
+// crashes the whole aggregator. Instead, teardown is signalled by CLOSING done
+// (safe against concurrent senders — a receive on a closed channel never
+// panics) and Broadcast's dispatch selects on <-done so a send is never
+// attempted on behalf of a subscriber that has gone away. ch itself is simply
+// left for GC once the last reference (the snapshot slice + the handler loop)
+// is dropped.
+type subscriber struct {
+	// id is the mTLS-verified machine CommonName — used for revocation
+	// re-checks and skip/timeout logging, NOT as the teardown signal.
+	id string
+	// ch carries per-recipient signed fan-out events to this connection's
+	// handler loop. Buffered (subscriberChanBuffer); a full channel is a
+	// non-blocking skip, never a block. NEVER closed (see done).
+	ch chan fanoutEvent
+	// done is closed exactly once by Deregister to signal teardown. Broadcast
+	// selects on it so a deregistered subscriber's send becomes a no-op rather
+	// than a send on a (would-be) closed channel. The handler loop also selects
+	// on it so a mid-stream revocation (which deregisters) promptly ends the
+	// stream.
+	done chan struct{}
+}
+
 // subscriberRegistry is the lazily-populated, mutex-guarded registry of live
 // SSE subscribers (keyed by the mTLS-verified machine CommonName), the
 // count-bounded replay ring, and the bounded fan-out delivery pool.
@@ -97,7 +124,7 @@ func (p *fanoutPool) dispatch(subID string, deliver func()) {
 // list under mu, releases it, then dispatches.
 type subscriberRegistry struct {
 	mu      sync.Mutex
-	subs    map[string]chan fanoutEvent
+	subs    map[string]*subscriber
 	ring    []fanoutEvent
 	ringSeq uint64
 
@@ -114,7 +141,7 @@ type subscriberRegistry struct {
 // promptly (34-RESEARCH.md Security Domain threat table).
 func newSubscriberRegistry(orgPriv ed25519.PrivateKey, issuer string, isRevoked func(string) bool) *subscriberRegistry {
 	return &subscriberRegistry{
-		subs:      make(map[string]chan fanoutEvent),
+		subs:      make(map[string]*subscriber),
 		pool:      newFanoutPool(),
 		orgPriv:   orgPriv,
 		issuer:    issuer,
@@ -122,30 +149,47 @@ func newSubscriberRegistry(orgPriv ed25519.PrivateKey, issuer string, isRevoked 
 	}
 }
 
-// Register creates (or replaces) a buffered delivery channel for machineID
-// and returns it. Mirrors machineRateLimiter's lazy-create-under-lock idiom
-// (ratelimit.go).
-func (r *subscriberRegistry) Register(machineID string) chan fanoutEvent {
+// Register creates a fresh subscriber (buffered delivery channel + teardown
+// done channel) for machineID, installs it as the current subscriber for that
+// CommonName, and returns the instance. Mirrors machineRateLimiter's
+// lazy-create-under-lock idiom (ratelimit.go).
+//
+// The caller (handleEvents) MUST Deregister the EXACT returned instance on
+// exit — Deregister is per-instance so a stale connection's teardown never
+// evicts a newer one for the same CommonName (see WR-01 / Deregister).
+func (r *subscriberRegistry) Register(machineID string) *subscriber {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	ch := make(chan fanoutEvent, subscriberChanBuffer)
-	r.subs[machineID] = ch
-	return ch
+	sub := &subscriber{
+		id:   machineID,
+		ch:   make(chan fanoutEvent, subscriberChanBuffer),
+		done: make(chan struct{}),
+	}
+	r.subs[machineID] = sub
+	return sub
 }
 
-// Deregister removes machineID's channel from the registry and closes it.
-// A no-op if machineID is not currently registered.
-func (r *subscriberRegistry) Deregister(machineID string) {
+// Deregister removes sub from the registry and closes its done channel to
+// signal teardown. It NEVER closes sub.ch (CR-01: a send on a closed channel
+// panics an un-recovered Broadcast goroutine and crashes the aggregator).
+//
+// Deregister is PER-INSTANCE: it only evicts the map entry when the CURRENT
+// subscriber for sub.id is sub itself. This makes a stale connection's
+// teardown a no-op once a newer connection for the same CommonName has
+// superseded it (WR-01), and makes double-Deregister (revocation dispatch +
+// the handler's own defer) safe — the second call finds the entry already
+// gone and does not double-close done.
+func (r *subscriberRegistry) Deregister(sub *subscriber) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	ch, ok := r.subs[machineID]
-	if !ok {
+	cur, ok := r.subs[sub.id]
+	if !ok || cur != sub {
 		return
 	}
-	delete(r.subs, machineID)
-	close(ch)
+	delete(r.subs, sub.id)
+	close(sub.done)
 }
 
 // appendRing assigns env the next monotonic seq, appends it to the ring, and
@@ -235,40 +279,43 @@ func (r *subscriberRegistry) Broadcast(env corpus.PushEnvelope, outcome policy.C
 	template.SourceCount = outcome.SourceCount
 	template.Signing = nil
 
-	type snapshotEntry struct {
-		id string
-		ch chan fanoutEvent
-	}
-
 	r.mu.Lock()
 	seq := r.appendRing(template)
-	snapshot := make([]snapshotEntry, 0, len(r.subs))
-	for id, ch := range r.subs {
-		snapshot = append(snapshot, snapshotEntry{id: id, ch: ch})
+	snapshot := make([]*subscriber, 0, len(r.subs))
+	for _, sub := range r.subs {
+		snapshot = append(snapshot, sub)
 	}
 	r.mu.Unlock()
 	// mu released above — everything from here on (revocation re-check,
 	// signing, channel send) runs without holding the registry lock.
 
 	for _, sub := range snapshot {
-		id, ch := sub.id, sub.ch
+		sub := sub
 		go func() {
-			r.pool.dispatch(id, func() {
-				if r.isRevoked(id) {
-					r.Deregister(id)
+			r.pool.dispatch(sub.id, func() {
+				if r.isRevoked(sub.id) {
+					r.Deregister(sub)
 					return
 				}
 
 				signed, err := signFanoutEnvelope(template, r.orgPriv, r.issuer)
 				if err != nil {
-					log.Printf("aggregate: Broadcast: sign for subscriber %s: %v", id, err)
+					log.Printf("aggregate: Broadcast: sign for subscriber %s: %v", sub.id, err)
 					return
 				}
 
+				// CR-01: select on sub.done so a subscriber deregistered
+				// concurrently with this dispatch is a clean drop, never a send
+				// on a closed channel. sub.ch is never closed, so the send case
+				// can never panic; the done case handles the already-gone
+				// subscriber; default preserves the non-blocking full-channel
+				// skip-and-log (a slow/non-draining reader never blocks others).
 				select {
-				case ch <- fanoutEvent{seq: seq, env: signed}:
+				case sub.ch <- fanoutEvent{seq: seq, env: signed}:
+				case <-sub.done:
+					// subscriber gone (disconnected/revoked/superseded) — drop.
 				default:
-					log.Printf("aggregate: Broadcast: subscriber %s channel full, skipping delivery", id)
+					log.Printf("aggregate: Broadcast: subscriber %s channel full, skipping delivery", sub.id)
 				}
 			})
 		}()
