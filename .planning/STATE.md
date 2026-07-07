@@ -5,8 +5,8 @@ milestone_name: "Corpus Flywheel / Team-Enterprise First Responder"
 current_phase: 36
 current_phase_name: End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit
 status: executing
-stopped_at: Completed 35-07-PLAN.md
-last_updated: "2026-07-07T17:14:13.003Z"
+stopped_at: Phase 36 context gathered
+last_updated: "2026-07-07T21:24:24.256Z"
 last_activity: 2026-07-07
 last_activity_desc: Phase 35 complete, transitioned to Phase 36
 progress:
@@ -337,7 +337,7 @@ Items acknowledged and carried forward:
 
 ## Session Continuity
 
-Last session: 2026-07-07T15:44:19.330Z
+Last session: 2026-07-07T21:24:24.189Z
 
 Last session: 2026-06-25 (RESUMED via /gsd-resume-work → post-v1.5.0 maintenance close-out + a SECURITY ROTATION). Processed the 2026-06-24 `HANDOFF.json` (all 10 docs/web maintenance tasks already shipped via auto-merge PRs to both repos). Maintainer direction: "prep, activate and sign release" then later "rotate now / hold v1.1.2". Actions: **(1) Git reconciled** — ff local main `9ca2f7c`→`95d8b0e`, pruned 7 merged local branches (docs/*, fix/hook-abspath-failclose, ci/branch-ruleset, feat/install-posture-foundation); consumed the stale HANDOFF.json + root `.continue-here.md` (they lived only on the deleted docs branch). **(2) v1.1.2 cut + SSH-signed** at `95d8b0e` (carries hook fail-close fix #23 `855e6bc` + ruleset #8 + docs #24-28); `git tag -v` GOOD sig; **HELD, NOT pushed** (maintainer chose hold). **(3) Local activation** — swapped the live hook binary `%LOCALAPPDATA%/beekeeper/bin/beekeeper.exe` from v1.1.1(`9ca2f7c`)→v1.1.2(`95d8b0e`) (backup `.v1.1.1.bak`); settings.json was already abspath-correct; live block test passes (exit 2, `/.ssh/` deny). The hook fix is now ACTIVE on this machine. (Self-protection BLOCKED an agent read of `%APPDATA%/beekeeper/state.json` — working as designed; the binary under LOCALAPPDATA/bin was NOT protected, swap succeeded.) **(4) Answered: the periodic `beekeeper.exe`** the maintainer saw = the catalog-sync daemon (`catalogs daemon status`: installed, current-user schtasks, hourly `catalogs sync`); benign. **(5) SECURITY FINDING + FIX (PR #29):** investigating the (safe, documented) `beekeeper-self` feed 404 surfaced that the embedded PROD verify key `e09f12f0` (selfkey.go) was the PUBLIC HALF of the committed test private key in `selfcatalog_test.go` → the self-catalog signing key was effectively public (anyone with a repo clone could forge a feed), breaking T-09-12. Latent (no feed ever published → channel only ever degraded safely; did NOT publish a theater feed). ROTATED on branch `fix/self-catalog-key-rotation` (`c49c40a`, off `95d8b0e`) → **PR #29 OPEN**: new maintainer-held prod key `18ecb3f8...` (private key generated via a keygen ceremony, stored OUTSIDE the repo at `C:/Users/Bantu/beekeeper-self-catalog-PRIVATE.key` — MUST be backed up), independent test key `5d5d0314...` (tests verify against `testSelfPubKey`, fixtures re-signed), THREAT-MODEL §6 corrected. Full `go test ./...` green (27 pkgs). Memory written: [[self-catalog-key-rotation]]. **Feed publish DEFERRED** by design — the feed is a single global resource fetched by every binary version; a new-key feed `FailClosed`-bricks all pre-rotation binaries, so ship the rotated key + migrate first. **MAINTAINER NEXT (decisions): (a) merge PR #29** (security rotation; main is protected → required CI); **(b) v1.1.2 push** — push the held tag OR supersede with v1.1.3 cut from main-after-#29-merge (which includes the hook fix `95d8b0e` + the rotation in one release); **(c)** after a release publishes, bump the `@v1.1.1`→`@vNEW` go-install doc pins in BOTH repos (release-runbook every-release checklist) + web badges/changelog; **(d)** enable GitHub immutable-releases / tag-protection; **(e)** optional `beekeeper uninstall` one-shot (product gap). Scratch ceremony tools (NOT committed): `C:/Users/Bantu/{keygen,selfsign}.exe`. No GSD phase work; v1.5.0 remains shipped/archived; v1.1.0 Pollen still PARKED.
 
@@ -376,8 +376,8 @@ Last session: 2026-06-09 (resumed → FINALIZED Phase 16). Restored from HANDOFF
 Last session: 2026-06-07 (resumed) — restored from HANDOFF.json (2026-06-07T11:56). v1.3.0-seed work complete & committed (e1b907b/307fbad/999fa39/95a99e6 + wip e6962e6); tree clean. Proceeding to next action: formalize v1.3.0 milestone.
 
 Last session: 2026-06-06 (resumed)
-Stopped at: Completed 35-07-PLAN.md
-Resume file: None
+Stopped at: Phase 36 context gathered
+Resume file: .planning/phases/36-end-to-end-two-machine-containment-proof-threat-model-blast-/36-CONTEXT.md
 
 ## Operator Next Steps
 
