@@ -116,7 +116,7 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 - [x] **Phase 32: Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate** - Three-key model, org CA + per-machine enrollment certs, aggregator TLS gate, nonce wire-format fix before any transport code (completed 2026-07-01)
 - [x] **Phase 33: Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate** - Signed push, aggregator verify + fleet corroboration, per-machine rate-limiting, aggregator-side action_hint string check + fuzz gate (completed 2026-07-06)
 - [x] **Phase 34: Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot** - SSE fan-out, org re-sign per machine, bounded worker pool, signed offline catch-up state snapshot (completed 2026-07-07)
-- [ ] **Phase 35: Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring** - Four-step containment arm, durable bbolt nonce store, independent corroboration, receiver fuzz gate, FRB-05 overlay wiring
+- [x] **Phase 35: Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring** - Four-step containment arm, durable bbolt nonce store, independent corroboration, receiver fuzz gate, FRB-05 overlay wiring (completed 2026-07-07)
 - [ ] **Phase 36: End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit** - Two-machine E2E release gate, THREAT-MODEL honest framing, blast-radius audit before any public announcement
 
 ### Phase 32: Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate
@@ -204,7 +204,7 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
   4. A received envelope with any `action_hint` other than `"watch_and_block"` is rejected with zero filesystem mutation; a fuzz target on the receive-side parser is green and wired as a CI release gate
   5. The local catalog overlay is consulted by the MCP gateway, `beekeeper scan`, and `beekeeper watch` in addition to `beekeeper check`, completing enforcement surface coverage across all four surfaces (FRB-05 carry-forward closed)
 
-**Plans**: 5/7 plans executed
+**Plans**: 7/7 plans complete
 
 Wave 1 *(foundational primitives, parallel — zero shared files)*:
 
@@ -213,11 +213,11 @@ Wave 1 *(foundational primitives, parallel — zero shared files)*:
 - [x] 35-03-PLAN.md — Pure ConfidenceTierFromCount extraction (independent tier re-derivation) [ACT-05] (wave 1)
 - [x] 35-04-PLAN.md — IPC CmdWatchArm command + best-effort 3-daemon dispatch [ACT-02] (wave 1)
 - [x] 35-05-PLAN.md — Scoped scan filter on CrossReference (post-filter over full inventory) [ACT-01] (wave 1)
-- [ ] 35-06-PLAN.md — Overlay wiring on gateway/scan/watch surfaces (FRB-05 carry-forward + watcher block) [ACT-06, ACT-03] (wave 1)
+- [x] 35-06-PLAN.md — Overlay wiring on gateway/scan/watch surfaces (FRB-05 carry-forward + watcher block) [ACT-06, ACT-03] (wave 1)
 
 Wave 2 *(blocked on Wave 1 completion)*:
 
-- [ ] 35-07-PLAN.md — ReceiveAndActuate verify+actuate pipeline + SSE raw-bytes seam + nonce lifecycle [PUSH-05, ACT-01..05, SDEF-01] (wave 2)
+- [x] 35-07-PLAN.md — ReceiveAndActuate verify+actuate pipeline + SSE raw-bytes seam + nonce lifecycle [PUSH-05, ACT-01..05, SDEF-01] (wave 2)
 
 **UI hint**: yes
 
@@ -294,5 +294,5 @@ Wave 2 *(blocked on Wave 1 completion)*:
 | 32. Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | v1.6.0 | 5/5 | Complete    | 2026-07-01 |
 | 33. Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | v1.6.0 | 6/6 | Complete    | 2026-07-06 |
 | 34. Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | v1.6.0 | 4/4 | Complete    | 2026-07-07 |
-| 35. Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | v1.6.0 | 5/7 | In Progress|  |
+| 35. Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | v1.6.0 | 7/7 | Complete   | 2026-07-07 |
 | 36. End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit | v1.6.0 | 0/TBD | Not started | - |
