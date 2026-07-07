@@ -7,6 +7,7 @@ import (
 	"log"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/home-beekeeper/beekeeper/internal/audit"
@@ -53,6 +54,26 @@ type CrossRefConfig struct {
 	AuditPath string
 	// SocketToken is optional; enables the Socket PURL catalog source.
 	SocketToken string
+
+	// TargetEcosystem, TargetPackage, and TargetVersion optionally scope
+	// CrossReference's evaluation to a single named package (ACT-01, the
+	// receive-side actuator's scoped scan). When TargetPackage is empty
+	// (the zero value), no scoping is applied and CrossReference behaves
+	// exactly as today: it evaluates the full pollen inventory.
+	//
+	// IMPORTANT: this is a POST-FILTER over the already-collected
+	// full-inventory pollen stream, not a new scanner subprocess mode.
+	// Neither the bumblebee nor the pollen CLI exposes a single-package
+	// query flag (see 35-RESEARCH.md Pitfall 5) — the full inventory is
+	// still collected via crossRefPollenFn exactly as before; only the
+	// per-record policy.Evaluate loop skips non-matching records.
+	TargetEcosystem string
+	// TargetPackage is the normalized package name to scope to. Matched
+	// case-insensitively against pollenPackageRecord.NormalizedName.
+	TargetPackage string
+	// TargetVersion optionally further restricts the scope to an exact
+	// version match. When empty, all versions of TargetPackage match.
+	TargetVersion string
 }
 
 // pollenPackageRecord is the minimal structure we need from a pollen "package"
@@ -209,6 +230,25 @@ func CrossReference(ctx context.Context, cfg CrossRefConfig) ([]ScanHit, error) 
 	auditTruncated := false
 
 	for _, rec := range pkgRecords {
+		// ACT-01 scoped scan: when a target filter is set, skip any record
+		// that does not match. This is a post-filter over the already
+		// fully-collected pkgRecords slice above (see the TargetPackage
+		// doc comment on CrossRefConfig and 35-RESEARCH.md Pitfall 5) — no
+		// change to the pollen/bumblebee invocation happens here. An empty
+		// TargetPackage means no scoping: every record proceeds exactly as
+		// it did before this filter existed.
+		if cfg.TargetPackage != "" {
+			if !strings.EqualFold(rec.NormalizedName, cfg.TargetPackage) {
+				continue
+			}
+			if cfg.TargetEcosystem != "" && !strings.EqualFold(rec.Ecosystem, cfg.TargetEcosystem) {
+				continue
+			}
+			if cfg.TargetVersion != "" && rec.Version != cfg.TargetVersion {
+				continue
+			}
+		}
+
 		tc := policy.ToolCall{
 			ToolName: "scan",
 			ToolInput: map[string]any{
