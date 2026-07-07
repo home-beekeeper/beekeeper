@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 
 	"github.com/home-beekeeper/beekeeper/internal/audit"
 	"github.com/home-beekeeper/beekeeper/internal/catalog"
+	"github.com/home-beekeeper/beekeeper/internal/config"
 	"github.com/home-beekeeper/beekeeper/internal/corpus"
 	"github.com/home-beekeeper/beekeeper/internal/notify"
 	"github.com/home-beekeeper/beekeeper/internal/quarantine"
@@ -808,4 +810,95 @@ func TestOfferCatalogSyncDaemonPrintsInstructions(t *testing.T) {
 	if !strings.Contains(out, "daemon install") {
 		t.Errorf("offerCatalogSyncDaemon output missing daemon install mention; got %q", out)
 	}
+}
+
+// TestMaybeStartSSESubscribe (Phase 34, PUSH-04 wiring): with sseSubscribeFn
+// overridden to a capturing stub, maybeStartSSESubscribe must start the
+// goroutine (returning true) only when cfg.Push is configured with a
+// non-empty AggregatorURL, and must resolve the same <StateDir>/corpus path
+// defaults pushNewlyConfirmedMalicious already establishes.
+func TestMaybeStartSSESubscribe(t *testing.T) {
+	origFn := sseSubscribeFn
+	t.Cleanup(func() { sseSubscribeFn = origFn })
+
+	t.Run("push configured starts the goroutine with resolved defaults", func(t *testing.T) {
+		var mu sync.Mutex
+		var called bool
+		var gotCfg corpus.PushClientConfig
+		invoked := make(chan struct{})
+
+		sseSubscribeFn = func(ctx context.Context, cfg corpus.PushClientConfig, onEvent func(corpus.PushEnvelope, string)) {
+			mu.Lock()
+			called = true
+			gotCfg = cfg
+			mu.Unlock()
+			close(invoked)
+			<-ctx.Done() // block until the test cancels ctx, like the real SSESubscribe contract
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		cfg := config.Config{Push: &config.PushConfig{AggregatorURL: "https://agg.example.com"}}
+		got := maybeStartSSESubscribe(ctx, cfg)
+		if !got {
+			t.Fatal("maybeStartSSESubscribe returned false, want true when cfg.Push.AggregatorURL is set")
+		}
+
+		select {
+		case <-invoked:
+		case <-time.After(5 * time.Second):
+			t.Fatal("sseSubscribeFn stub was not invoked within 5s")
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if !called {
+			t.Fatal("sseSubscribeFn stub was not invoked")
+		}
+		if gotCfg.AggregatorURL != "https://agg.example.com" {
+			t.Errorf("captured pushCfg.AggregatorURL = %q, want %q", gotCfg.AggregatorURL, "https://agg.example.com")
+		}
+		if gotCfg.EnrollmentKeyPath == "" {
+			t.Error("captured pushCfg.EnrollmentKeyPath is empty, want a resolved default")
+		}
+		if gotCfg.EnrollmentCertPath == "" {
+			t.Error("captured pushCfg.EnrollmentCertPath is empty, want a resolved default")
+		}
+		if gotCfg.OrgCACertPath == "" {
+			t.Error("captured pushCfg.OrgCACertPath is empty, want a resolved default")
+		}
+		if gotCfg.OrgSigningPublicKeyPath == "" {
+			t.Error("captured pushCfg.OrgSigningPublicKeyPath is empty, want a resolved default")
+		}
+	})
+
+	t.Run("nil Push does not invoke the stub", func(t *testing.T) {
+		var called bool
+		sseSubscribeFn = func(context.Context, corpus.PushClientConfig, func(corpus.PushEnvelope, string)) { called = true }
+
+		got := maybeStartSSESubscribe(context.Background(), config.Config{Push: nil})
+		if got {
+			t.Error("maybeStartSSESubscribe returned true, want false when cfg.Push is nil")
+		}
+		// Give any errantly-started goroutine a moment to run before asserting.
+		time.Sleep(20 * time.Millisecond)
+		if called {
+			t.Error("sseSubscribeFn stub was invoked, want it never called when cfg.Push is nil")
+		}
+	})
+
+	t.Run("empty AggregatorURL does not invoke the stub", func(t *testing.T) {
+		var called bool
+		sseSubscribeFn = func(context.Context, corpus.PushClientConfig, func(corpus.PushEnvelope, string)) { called = true }
+
+		got := maybeStartSSESubscribe(context.Background(), config.Config{Push: &config.PushConfig{AggregatorURL: ""}})
+		if got {
+			t.Error("maybeStartSSESubscribe returned true, want false when cfg.Push.AggregatorURL is empty")
+		}
+		time.Sleep(20 * time.Millisecond)
+		if called {
+			t.Error("sseSubscribeFn stub was invoked, want it never called when AggregatorURL is empty")
+		}
+	})
 }

@@ -27,6 +27,7 @@ import (
 	"github.com/home-beekeeper/beekeeper/internal/catalog"
 	"github.com/home-beekeeper/beekeeper/internal/check"
 	"github.com/home-beekeeper/beekeeper/internal/config"
+	"github.com/home-beekeeper/beekeeper/internal/corpus"
 	"github.com/home-beekeeper/beekeeper/internal/editorinit"
 	"github.com/home-beekeeper/beekeeper/internal/gateway"
 	"github.com/home-beekeeper/beekeeper/internal/hooks"
@@ -96,6 +97,73 @@ var scanOnDeltaFn = func(ctx context.Context, cfg scan.Config, out io.Writer) er
 var runFirstResponderFn = func(ctx context.Context, cfg watch.FirstResponderConfig) error {
 	_, err := watch.RunFirstResponder(ctx, cfg)
 	return err
+}
+
+// sseSubscribeFn is the seam maybeStartSSESubscribe calls to start the
+// outbound long-lived SSE subscribe (PUSH-04). Mirrors runFirstResponderFn:
+// production code always resolves to corpus.SSESubscribe; cmd tests replace
+// it with a capturing stub to assert wiring without a live aggregator.
+var sseSubscribeFn = corpus.SSESubscribe
+
+// maybeStartSSESubscribe starts the outbound long-lived SSE subscribe
+// goroutine — hosted by the persistent `catalogs watch` foreground daemon,
+// which holds ctx for its full Ctrl+C-bounded lifetime — when an aggregator
+// is configured, and reports whether it did.
+//
+// It returns false (no goroutine started, zero HTTP calls) when cfg.Push is
+// nil or cfg.Push.AggregatorURL is empty — the same PUSH-02-style no-op gate
+// used by pushNewlyConfirmedMalicious (catalogs_daemon.go). This function
+// performs no outbound network I/O of its own beyond resolving path
+// defaults; SSESubscribe/sseSubscribeFn owns the actual connection.
+//
+// The onEvent closure passed to sseSubscribeFn is Phase 34's transport-only
+// contract (T-34-16): it logs the received event id best-effort and performs
+// NO verification or actuation. Phase 35 replaces this closure with real
+// verify+actuate logic.
+func maybeStartSSESubscribe(ctx context.Context, cfg config.Config) bool {
+	if cfg.Push == nil || cfg.Push.AggregatorURL == "" {
+		return false
+	}
+
+	stateDir, err := platform.StateDir()
+	if err != nil {
+		// Cannot resolve the state directory — cannot resolve key/cert paths.
+		// Log best-effort and skip the SSE stream; it must never block the
+		// catalog watch loop or fail the command (mirrors PUSH-02 fail-open
+		// discipline for the fan-out path).
+		fmt.Fprintf(os.Stderr, "beekeeper: catalogs watch: sse subscribe: resolve state dir: %v\n", err)
+		return false
+	}
+
+	// Default-then-override path resolution, mirroring
+	// pushNewlyConfirmedMalicious's established <StateDir>/corpus contract.
+	corpusDir := filepath.Join(stateDir, "corpus")
+	pushCfg := corpus.PushClientConfig{
+		AggregatorURL:           cfg.Push.AggregatorURL,
+		EnrollmentKeyPath:       filepath.Join(corpusDir, "corpus-push-enrollment.key"),
+		EnrollmentCertPath:      filepath.Join(corpusDir, "corpus-push-enrollment.crt"),
+		OrgCACertPath:           filepath.Join(corpusDir, "org-ca.crt"),
+		OrgSigningPublicKeyPath: filepath.Join(corpusDir, "org-signing-public.key"),
+	}
+	if cfg.Push.EnrollmentKeyPath != "" {
+		pushCfg.EnrollmentKeyPath = cfg.Push.EnrollmentKeyPath
+	}
+	if cfg.Push.EnrollmentCertPath != "" {
+		pushCfg.EnrollmentCertPath = cfg.Push.EnrollmentCertPath
+	}
+	if cfg.Push.OrgCACertPath != "" {
+		pushCfg.OrgCACertPath = cfg.Push.OrgCACertPath
+	}
+	if cfg.Push.OrgSigningPublicKeyPath != "" {
+		pushCfg.OrgSigningPublicKeyPath = cfg.Push.OrgSigningPublicKeyPath
+	}
+
+	go sseSubscribeFn(ctx, pushCfg, func(env corpus.PushEnvelope, id string) {
+		// Phase 34: log-only transport seam. Phase 35 verifies (against the
+		// pinned org key) and actuates; this phase performs neither (T-34-16).
+		fmt.Fprintf(os.Stderr, "beekeeper: catalogs watch: sse: received event id=%s\n", id)
+	})
+	return true
 }
 
 func newRootCmd() *cobra.Command {
@@ -591,6 +659,16 @@ func newCatalogsCmd() *cobra.Command {
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
+
+			// Phase 34 (PUSH-04): start the outbound long-lived SSE fan-out
+			// subscribe alongside the catalog.Watch loop below — only when an
+			// aggregator is configured. The persistent ctx built above (lives
+			// until Ctrl+C) is what makes `catalogs watch` the correct host
+			// for this goroutine (the scheduled one-shot `catalogs sync` exits
+			// after each run and cannot hold a long-lived connection).
+			if maybeStartSSESubscribe(ctx, beekeeperCfg) {
+				fmt.Fprintln(cmd.OutOrStdout(), "Subscribing to aggregator fan-out (outbound SSE)...")
+			}
 
 			client := &http.Client{Timeout: 30 * time.Second}
 			cfg := catalog.WatchConfig{
