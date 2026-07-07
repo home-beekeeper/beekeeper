@@ -428,7 +428,12 @@ func (s *NonceStore) SeenThenAdd(nonce, issuedAtRFC3339 string, now time.Time, m
 
 **If this table is empty:** N/A — see entries above; all are genuine open design choices this research identified but did not have authority to lock, not gaps in verification confidence.
 
-## Open Questions
+## Open Questions (ALL RESOLVED during planning — 2026-07-07)
+
+> **RESOLVED (encoded in plans 35-02/35-04/35-06/35-07):**
+> - **Q1 — crossref.go overlay wiring:** OUT OF SCOPE. `internal/watch/crossref.go` (and `cmd/beekeeper/catalogs_daemon.go`) stay plain `NewMultiIndex`; ACT-06 wires exactly gateway/scan/watch. Exclusion documented as a prohibition in 35-06.
+> - **Q2 — `ReceiveAndActuate` location:** `cmd/beekeeper/fleet_actuate.go` (confirmed `internal/watch` → `internal/corpus` cycle). The nonce store + pure parse/verify helpers stay in `internal/corpus`; only the fan-out orchestration lives in `cmd/beekeeper`.
+> - **Q3 — `CmdWatchArm` contract:** a bare "reload targets now" signal (no payload) reusing the existing file-based target-list mechanism; best-effort / non-fatal across all three per-OS daemons.
 
 1. **Should `internal/watch/crossref.go`'s `CrossReference` (used by the ACT-01 scoped-scan actuator) consult the overlay?**
    - What we know: The three OTHER `beekeeper watch`/`scan`/`gateway` surfaces clearly need the swap (ACT-06's literal text). `crossref.go` is a shared internal helper, not a top-level command surface, and wiring it risks a same-pass feedback loop the 260615-ky4 plan explicitly warned against for a structurally similar index (the daemon's re-query index).
