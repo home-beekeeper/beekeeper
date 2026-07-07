@@ -159,3 +159,96 @@ func machineIDForIndex(i int) string {
 	const letters = "abcdefghijklmnopqrstuvwxyz"
 	return "cn-" + string(letters[i%len(letters)]) + string(rune('0'+i/len(letters)))
 }
+
+// ---------------------------------------------------------------------------
+// Snapshot (Task 1, AGG-06)
+// ---------------------------------------------------------------------------
+
+// TestFleetSnapshotSourceCountReflectsDistinctMachines proves the core Task 1
+// behavior: two distinct machines recording the same indicator produce a
+// SnapshotEntry with SourceCount==2 and ConfidenceTier=="enforce".
+func TestFleetSnapshotSourceCountReflectsDistinctMachines(t *testing.T) {
+	fs := NewFleetStore()
+
+	fs.Record("npm:snap-pkg", "1.0.0", "behSNAP", "cnA")
+	fs.Record("npm:snap-pkg", "1.0.0", "behSNAP", "cnB")
+
+	entries := fs.Snapshot()
+	if len(entries) != 1 {
+		t.Fatalf("len(entries) = %d, want 1", len(entries))
+	}
+	got := entries[0]
+	if got.PackageOrExtensionID != "npm:snap-pkg" || got.Version != "1.0.0" || got.BehaviorSignatureHash != "behSNAP" {
+		t.Fatalf("entry identity = %+v, want npm:snap-pkg/1.0.0/behSNAP", got)
+	}
+	if got.SourceCount != 2 {
+		t.Errorf("SourceCount = %d, want 2", got.SourceCount)
+	}
+	if got.ConfidenceTier != "enforce" {
+		t.Errorf("ConfidenceTier = %q, want enforce", got.ConfidenceTier)
+	}
+}
+
+// TestFleetSnapshotDeterministicOrderAcrossIndicators proves Snapshot()
+// returns exactly one entry per distinct indicator, in stable sorted order
+// (PackageOrExtensionID, then Version, then BehaviorSignatureHash).
+func TestFleetSnapshotDeterministicOrderAcrossIndicators(t *testing.T) {
+	fs := NewFleetStore()
+
+	fs.Record("npm:zeta-pkg", "1.0.0", "behZ", "cnA")
+	fs.Record("npm:alpha-pkg", "1.0.0", "behA", "cnA")
+	fs.Record("npm:alpha-pkg", "2.0.0", "behA", "cnA")
+
+	entries := fs.Snapshot()
+	if len(entries) != 3 {
+		t.Fatalf("len(entries) = %d, want 3", len(entries))
+	}
+
+	wantOrder := []string{"npm:alpha-pkg@1.0.0", "npm:alpha-pkg@2.0.0", "npm:zeta-pkg@1.0.0"}
+	for i, e := range entries {
+		got := e.PackageOrExtensionID + "@" + e.Version
+		if got != wantOrder[i] {
+			t.Errorf("entries[%d] = %q, want %q (sorted order)", i, got, wantOrder[i])
+		}
+	}
+
+	// Calling Snapshot() again must be idempotent (same input, same output).
+	entries2 := fs.Snapshot()
+	if len(entries2) != len(entries) {
+		t.Fatalf("second Snapshot() call: len = %d, want %d", len(entries2), len(entries))
+	}
+	for i := range entries {
+		if entries[i] != entries2[i] {
+			t.Errorf("entries[%d] differs across two Snapshot() calls: %+v vs %+v", i, entries[i], entries2[i])
+		}
+	}
+}
+
+// TestFleetSnapshotReflectsCurrentCountNotCached proves AGG-06 SC-5's core
+// property: Snapshot() recomputes CorroborateOutcome fresh on every call — it
+// is a current-state view, never a value cached from an earlier call.
+func TestFleetSnapshotReflectsCurrentCountNotCached(t *testing.T) {
+	fs := NewFleetStore()
+
+	fs.Record("npm:current-pkg", "1.0.0", "behCUR", "cnA")
+
+	before := fs.Snapshot()
+	if len(before) != 1 || before[0].SourceCount != 1 || before[0].ConfidenceTier != "watch" {
+		t.Fatalf("before second record: entry = %+v, want SourceCount=1 ConfidenceTier=watch", before)
+	}
+
+	// A second, distinct machine records the SAME indicator AFTER the first
+	// Snapshot() call above.
+	fs.Record("npm:current-pkg", "1.0.0", "behCUR", "cnB")
+
+	after := fs.Snapshot()
+	if len(after) != 1 {
+		t.Fatalf("len(after) = %d, want 1", len(after))
+	}
+	if after[0].SourceCount != 2 {
+		t.Errorf("after second record: SourceCount = %d, want 2 (recomputed, not cached from the earlier Snapshot() call)", after[0].SourceCount)
+	}
+	if after[0].ConfidenceTier != "enforce" {
+		t.Errorf("after second record: ConfidenceTier = %q, want enforce", after[0].ConfidenceTier)
+	}
+}
