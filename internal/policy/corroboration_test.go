@@ -408,6 +408,87 @@ func TestCorroborateOutcome(t *testing.T) {
 	})
 }
 
+// TestConfidenceTierFromCount asserts the watch/enforce boundary rule that
+// ConfidenceTierFromCount is the sole canonical home for (ACT-05): count
+// crossing t.BlockAt is the ONLY thing that changes the tier, never the
+// level string. Covers count=0/1 (watch), count=2 (enforce) with default
+// thresholds, the BlockAt-1 vs BlockAt transition, and a custom BlockAt to
+// prove the boundary tracks t.BlockAt rather than a hardcoded constant.
+func TestConfidenceTierFromCount(t *testing.T) {
+	defaults := DefaultCorroborationThresholds() // BlockAt = 2
+
+	t.Run("count 0 with default thresholds is watch", func(t *testing.T) {
+		if got := ConfidenceTierFromCount(0, defaults); got != "watch" {
+			t.Errorf("ConfidenceTierFromCount(0, defaults) = %q, want %q", got, "watch")
+		}
+	})
+
+	t.Run("count 1 with default thresholds (BlockAt=2) is watch", func(t *testing.T) {
+		if got := ConfidenceTierFromCount(1, defaults); got != "watch" {
+			t.Errorf("ConfidenceTierFromCount(1, defaults) = %q, want %q", got, "watch")
+		}
+	})
+
+	t.Run("count 2 with default thresholds (BlockAt=2) is enforce", func(t *testing.T) {
+		if got := ConfidenceTierFromCount(2, defaults); got != "enforce" {
+			t.Errorf("ConfidenceTierFromCount(2, defaults) = %q, want %q", got, "enforce")
+		}
+	})
+
+	t.Run("boundary follows a custom BlockAt, not a hardcoded constant", func(t *testing.T) {
+		custom := defaults
+		custom.BlockAt = 5
+		if got := ConfidenceTierFromCount(4, custom); got != "watch" {
+			t.Errorf("ConfidenceTierFromCount(4, custom BlockAt=5) = %q, want %q (BlockAt-1)", got, "watch")
+		}
+		if got := ConfidenceTierFromCount(5, custom); got != "enforce" {
+			t.Errorf("ConfidenceTierFromCount(5, custom BlockAt=5) = %q, want %q (BlockAt)", got, "enforce")
+		}
+	})
+}
+
+// TestCorroborateOutcomeStillUsesTierRule proves the CorroborateOutcome
+// refactor (delegating to ConfidenceTierFromCount) did not change behavior:
+// for any given count/thresholds pair, CorroborateOutcome's ConfidenceTier
+// must equal ConfidenceTierFromCount(count, thresholds) directly.
+func TestCorroborateOutcomeStillUsesTierRule(t *testing.T) {
+	thresholds := DefaultCorroborationThresholds()
+
+	cases := []struct {
+		name    string
+		matches []CatalogMatch
+	}{
+		{
+			name:    "no matches",
+			matches: nil,
+		},
+		{
+			name: "one signed source",
+			matches: []CatalogMatch{
+				{CatalogSource: "bumblebee", Severity: "high", Signed: true},
+			},
+		},
+		{
+			name: "two independent signed sources",
+			matches: []CatalogMatch{
+				{CatalogSource: "bumblebee", Signed: true},
+				{CatalogSource: "osv", Signed: true},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			outcome := CorroborateOutcome(tc.matches, thresholds)
+			want := ConfidenceTierFromCount(outcome.SourceCount, thresholds)
+			if outcome.ConfidenceTier != want {
+				t.Errorf("CorroborateOutcome(...).ConfidenceTier = %q, want %q (ConfidenceTierFromCount(%d, thresholds))",
+					outcome.ConfidenceTier, want, outcome.SourceCount)
+			}
+		})
+	}
+}
+
 // TestCorroborationImportsArePure enforces the purity contract: corroboration.go
 // must not import any package that performs I/O, concurrency, or wall-clock
 // access. Replicates the pattern from TestEngineImportsArePure.
