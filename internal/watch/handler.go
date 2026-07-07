@@ -176,20 +176,11 @@ func (h *Handler) HandleNewExtension(ctx context.Context, path string) {
 		TimestampMissing: missing,
 	}, policy.DefaultReleaseAgeConfig())
 
-	// 9. Decision merge: hit if the age evaluation blocks, OR the catalog
-	// decision found ANY match at all (including "warn"-tier, e.g. a
-	// single-source, unsigned local-overlay entry — CatalogSignature=="" per
-	// CTLG-07). This is the ACT-06/ACT-03 "watcher block" containment clause:
-	// unlike the interactive check/gateway paths (which forward a "warn"
-	// decision to the agent with an inline warning and let it proceed), the
-	// watch surface has no live channel back to whatever process dropped the
-	// extension on disk — the artifact is already sitting in a watched
-	// directory. A "warn"-only outcome with no action taken would leave a
-	// confirmed-malicious overlay entry silently unenforced here, defeating
-	// ACT-03's "the watcher blocks pulling the flagged version" guarantee.
-	// So on this surface specifically, any non-"allow" catalog decision is
-	// containment-worthy, not just a corroborated "block".
-	hit := catalogDecision.Level != "allow" || !ageDecision.Allow
+	// 9. Decision merge — the ACT-03/CR-01 watch-surface containment rule. See
+	// watchSurfaceHit for the scoping: only an overlay-sourced warn escalates to
+	// containment; a routine non-overlay warn (single-source OSV/Socket CVE or a
+	// release-age warn) does NOT quarantine here.
+	hit := watchSurfaceHit(catalogDecision, ageDecision)
 
 	// Determine the effective reason and decision for the audit record.
 	effectiveDecision := catalogDecision
@@ -268,6 +259,28 @@ func (h *Handler) HandleNewExtension(ctx context.Context, path string) {
 		}
 		w.Close()
 	}
+}
+
+// watchSurfaceHit decides whether a dropped extension is containment-worthy on
+// the `beekeeper watch` surface. It fires when the catalog decision BLOCKS, the
+// release-age decision blocks, OR a confirmed LOCAL-OVERLAY entry matched (even
+// at "warn" tier — the ACT-03 "watcher block" clause). A local-overlay entry is
+// an unsigned, warn-only, fleet/first-responder-CONFIRMED-malicious record
+// (CTLG-07); this surface has no live channel back to whatever dropped the
+// extension, so that confirmed signal must be enforced here or it is silently
+// unactioned.
+//
+// CR-01 scoping: ONLY an overlay-sourced warn escalates. A routine single-source
+// OSV/Socket "warn" (a published CVE on a bundled dependency — common, not a
+// maliciousness signal) or a release-age "warn" must NOT quarantine on this
+// surface; those keep the pre-ACT-03 block-only behavior.
+func watchSurfaceHit(catalogDecision, ageDecision policy.Decision) bool {
+	for _, cm := range catalogDecision.CatalogMatches {
+		if cm.CatalogSource == "local-overlay" {
+			return true
+		}
+	}
+	return !catalogDecision.Allow || !ageDecision.Allow
 }
 
 // generateRecordID returns a random 8-byte hex record ID. On RNG failure it

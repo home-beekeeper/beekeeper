@@ -11,8 +11,52 @@ import (
 
 	"github.com/home-beekeeper/beekeeper/internal/catalog"
 	"github.com/home-beekeeper/beekeeper/internal/notify"
+	"github.com/home-beekeeper/beekeeper/internal/policy"
 	"github.com/home-beekeeper/beekeeper/internal/quarantine"
 )
+
+// TestWatchSurfaceHitScoping is the CR-01 regression guard for the watch-surface
+// containment rule. A confirmed LOCAL-OVERLAY "warn" must escalate to a hit
+// (ACT-03), but a routine non-overlay "warn" (a single-source OSV/Socket CVE on
+// a bundled dependency) must NOT quarantine on this surface — it keeps the
+// pre-ACT-03 block-only behavior. Catalog blocks and age blocks always hit.
+// Before the CR-01 fix the rule was `catalogDecision.Level != "allow"`, which
+// mass-quarantined benign extensions on any single OSV/Socket disclosure.
+func TestWatchSurfaceHitScoping(t *testing.T) {
+	ageAllow := policy.Decision{Allow: true}
+	ageBlock := policy.Decision{Allow: false}
+
+	overlayWarn := policy.Decision{
+		Allow: true, Level: "warn",
+		CatalogMatches: []policy.CatalogMatch{{CatalogSource: "local-overlay"}},
+	}
+	osvWarn := policy.Decision{
+		Allow: true, Level: "warn",
+		CatalogMatches: []policy.CatalogMatch{{CatalogSource: "osv"}},
+	}
+	catalogBlock := policy.Decision{
+		Allow: false, Level: "block",
+		CatalogMatches: []policy.CatalogMatch{{CatalogSource: "bumblebee"}},
+	}
+	clean := policy.Decision{Allow: true, Level: "allow"}
+
+	cases := []struct {
+		name         string
+		catalog, age policy.Decision
+		wantHit      bool
+	}{
+		{"overlay warn escalates (ACT-03)", overlayWarn, ageAllow, true},
+		{"CR-01: non-overlay OSV warn does NOT quarantine", osvWarn, ageAllow, false},
+		{"catalog block always hits", catalogBlock, ageAllow, true},
+		{"age block always hits", clean, ageBlock, true},
+		{"clean + age-allow does not hit", clean, ageAllow, false},
+	}
+	for _, tc := range cases {
+		if got := watchSurfaceHit(tc.catalog, tc.age); got != tc.wantHit {
+			t.Errorf("%s: watchSurfaceHit = %v, want %v", tc.name, got, tc.wantHit)
+		}
+	}
+}
 
 // buildWatchOverlayTestIndex builds a local-overlay.idx binary index in
 // cacheDir containing one UNSIGNED (CatalogSignature=="") entry for the given
