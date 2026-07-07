@@ -1,0 +1,1 @@
+{"content":"golang.org/x/time latest version is v0.15.0 (Feb 11, 2026) per pkg.go.dev. Pre-v1 (v0.x series, no stable tag). BSD-3-Clause license. Canonical source: github.com/golang/time. Used for rate limiting via golang.org/x/time/rate.NewLimiter.","source":"web","provider":"websearch","confidence":"LOW","fetched_at":"2026-06-30T16:46:11.544Z","ttl":86400000,"kind":"web"}

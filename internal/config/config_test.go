@@ -364,3 +364,38 @@ func TestCorpusDownstreamCleanDays(t *testing.T) {
 		}
 	})
 }
+
+// TestPushConfigOrgSigningPublicKeyPath (Phase 34, PUSH-04/Gap 1): the pinned
+// org public key path round-trips through JSON like the other Push path
+// fields (EnrollmentKeyPath, OrgCACertPath) and is empty when omitted so the
+// CLI's default-then-override resolution (mirrors pushNewlyConfirmedMalicious)
+// can apply its own <StateDir>/corpus default.
+func TestPushConfigOrgSigningPublicKeyPath(t *testing.T) {
+	t.Run("explicit value round-trips", func(t *testing.T) {
+		path := writeConfig(t, `{"push":{"aggregator_url":"https://agg.example.com","org_signing_public_key_path":"/state/corpus/org-signing-public.key"}}`)
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load returned error: %v", err)
+		}
+		if cfg.Push == nil {
+			t.Fatal("cfg.Push = nil, want non-nil when push block is present")
+		}
+		if got := cfg.Push.OrgSigningPublicKeyPath; got != "/state/corpus/org-signing-public.key" {
+			t.Errorf("Push.OrgSigningPublicKeyPath = %q, want %q", got, "/state/corpus/org-signing-public.key")
+		}
+	})
+
+	t.Run("omitted field is empty (CLI resolves the default)", func(t *testing.T) {
+		path := writeConfig(t, `{"push":{"aggregator_url":"https://agg.example.com"}}`)
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load returned error: %v", err)
+		}
+		if cfg.Push == nil {
+			t.Fatal("cfg.Push = nil, want non-nil when push block is present")
+		}
+		if cfg.Push.OrgSigningPublicKeyPath != "" {
+			t.Errorf("Push.OrgSigningPublicKeyPath = %q, want empty when omitted", cfg.Push.OrgSigningPublicKeyPath)
+		}
+	})
+}

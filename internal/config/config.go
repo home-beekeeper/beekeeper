@@ -588,6 +588,95 @@ type SelfCatalogConfig struct {
 	PubKey string `json:"pub_key,omitempty"`
 }
 
+// PushConfig holds phase 32+ fleet push client configuration (ENROLL-02, AGG-02).
+// Added to Config.Push; a nil pointer means push is disabled or not yet configured.
+//
+// TRUSTED-ONLY: Push fields may only be set by trusted (system/user) config layers.
+// An untrusted (project/env) layer cannot set or redirect enrollment key/cert/CA
+// paths — those are trust-root pointers that an attacker-controlled repo config
+// must not influence (T-32-10). See mergeUntrusted in layered.go.
+//
+// Path defaults (enrollment_key_path, enrollment_cert_path, org_ca_cert_path) are
+// resolved by the CLI in plan 32-05, NOT here. The config package stays stdlib-only
+// with no reference to internal/platform.
+type PushConfig struct {
+	// AggregatorURL is the base URL of the org aggregator (e.g. "https://agg.corp.example.com:4100").
+	// Empty = push disabled; PushNewlyConfirmed is a no-op.
+	AggregatorURL string `json:"aggregator_url,omitempty"`
+
+	// EnrollmentKeyPath is the path to the per-machine push enrollment Ed25519 key.
+	// Default (if empty): <StateDir>/corpus/corpus-push-enrollment.key (resolved by CLI).
+	EnrollmentKeyPath string `json:"enrollment_key_path,omitempty"`
+
+	// EnrollmentCertPath is the path to the per-machine enrollment certificate (PEM).
+	// Default (if empty): <StateDir>/corpus/corpus-push-enrollment.crt (resolved by CLI).
+	EnrollmentCertPath string `json:"enrollment_cert_path,omitempty"`
+
+	// OrgCACertPath is the path to the pinned org CA certificate (PEM).
+	// Set during "beekeeper enroll". Default: <StateDir>/corpus/org-ca.crt (resolved by CLI).
+	OrgCACertPath string `json:"org_ca_cert_path,omitempty"`
+
+	// PushEnabled gates push client activation. Set to true after successful enroll.
+	PushEnabled bool `json:"push_enabled,omitempty"`
+
+	// MaxEnvelopeAgeSec is the maximum age of a received push envelope in seconds.
+	// Default: 900 (15 minutes). Receives outside [now-MaxAge, now+5min] are rejected.
+	MaxEnvelopeAgeSec int `json:"max_envelope_age_sec,omitempty"`
+
+	// OrgSigningPublicKeyPath is the path to the pinned aggregator org Ed25519
+	// public key (raw 32 bytes), fetched once over the mTLS-verified push
+	// connection (corpus.FetchAndPinOrgKey) and used to verify re-signed
+	// fan-out envelopes received over the outbound SSE subscribe (PUSH-04).
+	// Default: <StateDir>/corpus/org-signing-public.key (resolved by CLI).
+	OrgSigningPublicKeyPath string `json:"org_signing_public_key_path,omitempty"`
+}
+
+// AggregateConfig holds aggregator-side configuration (AGG-01, AGG-02, ENROLL-04).
+// Only relevant on the aggregator host. A nil pointer means absent (defaults apply).
+//
+// TRUSTED-ONLY: AggregateConfig fields may only be set by trusted (system/user)
+// config layers. An untrusted (project/env) layer cannot set or redirect CA/key paths
+// (those are the org trust root; repointing them is a trust-root hijack — T-32-10).
+//
+// Path defaults are resolved by the CLI in plan 32-05, NOT here. The config package
+// stays stdlib-only with no reference to internal/platform.
+type AggregateConfig struct {
+	// CAKeyPath is the path to the org CA Ed25519 private key (raw bytes, 0600).
+	// Default: <StateDir>/aggregate/ca.key (resolved by CLI).
+	CAKeyPath string `json:"ca_key_path,omitempty"`
+
+	// CACertPath is the path to the org CA self-signed certificate (PEM).
+	// Default: <StateDir>/aggregate/ca.crt (resolved by CLI).
+	CACertPath string `json:"ca_cert_path,omitempty"`
+
+	// ServingKeyPath is the path to the aggregator's TLS serving private key.
+	// Default: <StateDir>/aggregate/aggregator.key (resolved by CLI).
+	ServingKeyPath string `json:"serving_key_path,omitempty"`
+
+	// ServingCertPath is the path to the aggregator's TLS serving certificate (PEM).
+	// Default: <StateDir>/aggregate/aggregator.crt (resolved by CLI).
+	ServingCertPath string `json:"serving_cert_path,omitempty"`
+
+	// OrgSigningKeyPath is the path to the aggregator's org-level Ed25519 signing key
+	// used to sign fan-out envelopes (phase 33+). Default: <StateDir>/aggregate/org-signing.key.
+	OrgSigningKeyPath string `json:"org_signing_key_path,omitempty"`
+
+	// ListenAddr is the address the aggregator listens on.
+	// Default: "0.0.0.0:4100" (see AggregateListenAddr accessor).
+	ListenAddr string `json:"listen_addr,omitempty"`
+
+	// EnrolledMachinesPath is the path to the enrolled-machines.json registry.
+	// Default: <StateDir>/aggregate/enrolled-machines.json (resolved by CLI).
+	EnrolledMachinesPath string `json:"enrolled_machines_path,omitempty"`
+
+	// EnrollmentToken is the shared bearer token a machine must present at
+	// POST /api/v1/enroll for the aggregator to sign its CSR (ENROLL-01). Empty
+	// means enrollment is closed (handleEnroll returns 503). TRUSTED-ONLY: like
+	// every AggregateConfig field, an untrusted layer cannot set it (T-32-10) — an
+	// injected token from a poisoned repo would let an attacker mint fleet certs.
+	EnrollmentToken string `json:"enrollment_token,omitempty"`
+}
+
 // Config is the user-level Beekeeper configuration.
 type Config struct {
 	// FailMode controls behavior when the hook handler cannot produce a real
@@ -657,6 +746,16 @@ type Config struct {
 	// (project/env) layer may only TIGHTEN a rule warn->block, never loosen
 	// (mergePostureUntrusted) -- the IPOVR-03 self-defense invariant.
 	Posture *PostureConfig `json:"posture,omitempty"`
+
+	// Push holds phase 32+ fleet push client configuration (ENROLL-02, AGG-02).
+	// A nil pointer means the block was absent; push is disabled when nil.
+	// TRUSTED-ONLY: untrusted (project/env) layers cannot set Push (T-32-10).
+	Push *PushConfig `json:"push,omitempty"`
+
+	// Aggregate holds aggregator-side configuration (AGG-01, AGG-02, ENROLL-04).
+	// A nil pointer means the block was absent; aggregator is not configured locally.
+	// TRUSTED-ONLY: untrusted (project/env) layers cannot set Aggregate (T-32-10).
+	Aggregate *AggregateConfig `json:"aggregate,omitempty"`
 }
 
 // CorpusDownstreamCleanDays returns the downstream_clean rolling window in days.
@@ -682,6 +781,28 @@ func (c Config) WatchDirectories() []string {
 		return nil
 	}
 	return c.Watch.Directories
+}
+
+// AggregateListenAddr returns the address the aggregator should listen on.
+// Returns the configured value when non-empty, or "0.0.0.0:4100" as the
+// documented default (AGG-01). The default is returned when Aggregate is nil
+// or when ListenAddr is empty. Pure function: no I/O, no platform import.
+func (c Config) AggregateListenAddr() string {
+	if c.Aggregate != nil && c.Aggregate.ListenAddr != "" {
+		return c.Aggregate.ListenAddr
+	}
+	return "0.0.0.0:4100"
+}
+
+// MaxEnvelopeAgeSec returns the maximum push envelope age in seconds.
+// Returns the configured value when positive, or 900 (15 minutes) as the
+// documented default. The default is returned when Push is nil or when
+// MaxEnvelopeAgeSec is zero (default). Pure function: no I/O, no platform import.
+func (c Config) MaxEnvelopeAgeSec() int {
+	if c.Push != nil && c.Push.MaxEnvelopeAgeSec > 0 {
+		return c.Push.MaxEnvelopeAgeSec
+	}
+	return 900
 }
 
 // AddWatchDirectory appends dir to Watch.Directories idempotently.

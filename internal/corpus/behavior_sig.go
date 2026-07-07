@@ -189,29 +189,51 @@ func stripHomeSeg(s, homeRoot string) (string, bool) {
 
 // normalizeNetworkDest normalizes the network_destination field for hash input.
 //
-// FROZEN RULE: strip a trailing ":<digits>" port suffix to hostname only; lowercase.
+// PHASE 32 FIX (rides CorpusSchemaVersion "1.1" bump): bracket-aware port stripping
+// prevents bare IPv6 addresses from being mis-truncated. The old single-LastIndex
+// approach stripped ":1" from "::1" producing ":" — a collision between all bare
+// IPv6 addresses whose last segment is a pure decimal string.
 //
-// Port stripping algorithm: find the last ":" in the string. If everything after
-// that ":" consists entirely of ASCII digits, remove ":<digits>" from the end.
-// This guard prevents stripping from bare IPv6 addresses like "::1" where the
-// last ":" is followed by "1" — a single digit — but that IS valid port syntax,
-// so we rely on the "all digits" rule only. For bracket-form IPv6 "[::1]:443",
-// the last ":" is at the "]:" boundary and ":443" is all digits, so it is
-// correctly stripped.
+// Port stripping rules (bracket-aware, per RFC 3986):
+//   - If the input contains "[": bracketed IPv6 form.
+//     Strip ":port" only if it appears after the closing "]".
+//     "[::1]:443" → "[::1]"; "[::1]" → "[::1]" (no port suffix).
+//   - Otherwise, non-bracketed:
+//     Count colons. If exactly ONE colon: hostname:port or IPv4:port — strip port.
+//     If two or more colons: bare IPv6 address — return unchanged (no stripping).
+//
+// All results are lowercased.
 //
 // Examples:
 //
-//	"evil.example.com:443" → "evil.example.com"
-//	"192.168.1.1:8080"     → "192.168.1.1"
-//	"evil.example.com"     → "evil.example.com"
-//	"::1"                  → "::1"  (last ':' followed by "1" — all digits, so stripped → "::")
-//	"[::1]:443"            → "[::1]"
+//	"evil.example.com:443"  → "evil.example.com"
+//	"192.168.1.1:8080"      → "192.168.1.1"
+//	"evil.example.com"      → "evil.example.com"
+//	"::1"                   → "::1"   (bare IPv6 — multiple colons, no strip; BUG FIXED)
+//	"fe80::1"               → "fe80::1"
+//	"::ffff:192.0.2.1"      → "::ffff:192.0.2.1"
+//	"[::1]:443"             → "[::1]" (bracketed IPv6 — strip after "]")
+//	"[2001:db8::1]:8080"    → "[2001:db8::1]"
 func normalizeNetworkDest(networkDestination string) string {
 	s := networkDestination
-	if idx := strings.LastIndex(s, ":"); idx >= 0 {
-		after := s[idx+1:]
-		if len(after) > 0 && allDigits(after) {
-			s = s[:idx]
+	if strings.Contains(s, "[") {
+		// Bracketed IPv6 form: [host]:port — strip ":port" only after the closing "]".
+		if idx := strings.LastIndex(s, "]:"); idx >= 0 {
+			after := s[idx+2:] // everything after "]:"
+			if len(after) > 0 && allDigits(after) {
+				s = s[:idx+1] // keep the "]"
+			}
+		}
+	} else {
+		// Non-bracketed: strip port only when there is exactly one colon
+		// (hostname:port or IPv4:port). Multiple colons = bare IPv6 — do not strip.
+		if strings.Count(s, ":") == 1 {
+			if idx := strings.LastIndex(s, ":"); idx >= 0 {
+				after := s[idx+1:]
+				if len(after) > 0 && allDigits(after) {
+					s = s[:idx]
+				}
+			}
 		}
 	}
 	return strings.ToLower(s)

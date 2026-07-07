@@ -3,11 +3,13 @@
 package linux
 
 import (
+	"net"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/home-beekeeper/beekeeper/internal/audit"
+	"github.com/home-beekeeper/beekeeper/internal/ipc"
 	"github.com/home-beekeeper/beekeeper/internal/sentry"
 )
 
@@ -107,6 +109,76 @@ func TestAlertToAuditRecordRedactsCredentials(t *testing.T) {
 	if strings.Contains(rec.SentryCorrelatedExt, "AKIAIOSFODNN7EXAMPLE") {
 		t.Errorf("SentryCorrelatedExt still contains an AKIA key: %q", rec.SentryCorrelatedExt)
 	}
+}
+
+// TestHandleIPCConnCmdWatchArm verifies ACT-02: a CmdWatchArm command
+// delivered over a fake net.Conn pair (net.Pipe, mirroring
+// internal/ipc/server_test.go / client_test.go) queues a non-blocking signal
+// on state.reloadTargets and always returns an ok response — never a hard
+// failure, per the Sentry detection-only invariant.
+func TestHandleIPCConnCmdWatchArm(t *testing.T) {
+	state := &daemonState{
+		ruleStates:    map[string]bool{},
+		startedAt:     time.Now().UTC(),
+		reloadTargets: make(chan struct{}, 1),
+	}
+
+	serverConn, clientConn := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		handleIPCConn(serverConn, state, t.TempDir())
+		close(done)
+	}()
+
+	if err := ipc.Encode(clientConn, ipc.IPCCommand{Kind: ipc.CmdWatchArm}); err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	var resp ipc.IPCResponse
+	if err := ipc.Decode(clientConn, &resp); err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if resp.Kind != "ok" {
+		t.Errorf("resp.Kind = %q, want ok", resp.Kind)
+	}
+	<-done
+
+	select {
+	case <-state.reloadTargets:
+	default:
+		t.Error("expected a pending signal on state.reloadTargets after CmdWatchArm")
+	}
+}
+
+// TestHandleIPCConnCmdWatchArmNonBlockingWhenFull verifies that a CmdWatchArm
+// arriving while a reload is already pending (buffer full) is a silent
+// no-op — the handler must never block or fail, only degrade gracefully.
+func TestHandleIPCConnCmdWatchArmNonBlockingWhenFull(t *testing.T) {
+	state := &daemonState{
+		ruleStates:    map[string]bool{},
+		startedAt:     time.Now().UTC(),
+		reloadTargets: make(chan struct{}, 1),
+	}
+	// Pre-fill the buffer to simulate a reload already queued.
+	state.reloadTargets <- struct{}{}
+
+	serverConn, clientConn := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		handleIPCConn(serverConn, state, t.TempDir())
+		close(done)
+	}()
+
+	if err := ipc.Encode(clientConn, ipc.IPCCommand{Kind: ipc.CmdWatchArm}); err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	var resp ipc.IPCResponse
+	if err := ipc.Decode(clientConn, &resp); err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if resp.Kind != "ok" {
+		t.Errorf("resp.Kind = %q, want ok (non-blocking send must not fail even when buffer full)", resp.Kind)
+	}
+	<-done
 }
 
 func TestAuditRecordHasSentryFields(t *testing.T) {

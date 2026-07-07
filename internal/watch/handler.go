@@ -119,7 +119,24 @@ func (h *Handler) HandleNewExtension(ctx context.Context, path string) {
 			Ctx:      netCtx,
 		}
 	}
-	multiIdx := catalog.NewMultiIndex(bbIdx, osvAdapter, socketAdapter)
+	// The overlay is a fourth optional source (local-overlay; nil when absent →
+	// fail-closed-safe, no overlay match = no escalation). NewMultiIndexWithOverlay
+	// silently leaves Overlay=nil when overlayPath is empty or the file cannot be
+	// opened, so a first-run machine with no local-overlay.idx proceeds exactly as
+	// before — no error, no fail-open, no behavior change (FRB-05 fail-closed guard).
+	var overlayPath string
+	if h.CacheDir != "" {
+		overlayPath = filepath.Join(h.CacheDir, "local-overlay.idx")
+	}
+	multiIdx := catalog.NewMultiIndexWithOverlay(bbIdx, osvAdapter, socketAdapter, overlayPath)
+	// Close ONLY the overlay index in a dedicated defer. The Bumblebee index is
+	// already closed by the existing `defer bbIdx.Close()` above (line 101).
+	// Calling multiIdx.Close() would double-close bbIdx — DO NOT do that.
+	defer func() {
+		if multiIdx.Overlay != nil {
+			_ = multiIdx.Overlay.Close()
+		}
+	}()
 
 	// 6. Load policy overlay files and derive corroboration thresholds (INT-WARN-1).
 	// Mirrors handler.go pattern: missing dir = no-op; malformed file = skip.
@@ -159,8 +176,11 @@ func (h *Handler) HandleNewExtension(ctx context.Context, path string) {
 		TimestampMissing: missing,
 	}, policy.DefaultReleaseAgeConfig())
 
-	// 9. Decision merge: hit if either evaluation blocks.
-	hit := !catalogDecision.Allow || !ageDecision.Allow
+	// 9. Decision merge — the ACT-03/CR-01 watch-surface containment rule. See
+	// watchSurfaceHit for the scoping: only an overlay-sourced warn escalates to
+	// containment; a routine non-overlay warn (single-source OSV/Socket CVE or a
+	// release-age warn) does NOT quarantine here.
+	hit := watchSurfaceHit(catalogDecision, ageDecision)
 
 	// Determine the effective reason and decision for the audit record.
 	effectiveDecision := catalogDecision
@@ -239,6 +259,28 @@ func (h *Handler) HandleNewExtension(ctx context.Context, path string) {
 		}
 		w.Close()
 	}
+}
+
+// watchSurfaceHit decides whether a dropped extension is containment-worthy on
+// the `beekeeper watch` surface. It fires when the catalog decision BLOCKS, the
+// release-age decision blocks, OR a confirmed LOCAL-OVERLAY entry matched (even
+// at "warn" tier — the ACT-03 "watcher block" clause). A local-overlay entry is
+// an unsigned, warn-only, fleet/first-responder-CONFIRMED-malicious record
+// (CTLG-07); this surface has no live channel back to whatever dropped the
+// extension, so that confirmed signal must be enforced here or it is silently
+// unactioned.
+//
+// CR-01 scoping: ONLY an overlay-sourced warn escalates. A routine single-source
+// OSV/Socket "warn" (a published CVE on a bundled dependency — common, not a
+// maliciousness signal) or a release-age "warn" must NOT quarantine on this
+// surface; those keep the pre-ACT-03 block-only behavior.
+func watchSurfaceHit(catalogDecision, ageDecision policy.Decision) bool {
+	for _, cm := range catalogDecision.CatalogMatches {
+		if cm.CatalogSource == "local-overlay" {
+			return true
+		}
+	}
+	return !catalogDecision.Allow || !ageDecision.Allow
 }
 
 // generateRecordID returns a random 8-byte hex record ID. On RNG failure it

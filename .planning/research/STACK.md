@@ -1,22 +1,22 @@
-# Technology Stack: v1.4.0 "Adjudicated Corpus (Local Loop)"
+# Technology Stack: v1.6.0 "Corpus Flywheel / Team-Enterprise First Responder"
 
 **Project:** Beekeeper
-**Milestone:** v1.4.0 — Adjudicated Corpus (Local Loop)
-**Researched:** 2026-06-13
-**Confidence:** HIGH — all recommendations are stdlib-only or already-present in go.mod; no new external dependencies required for the core corpus work
+**Milestone:** v1.6.0 — Corpus Flywheel / Team-Enterprise First Responder
+**Researched:** 2026-06-30
+**Overall confidence:** MEDIUM — versions verified against pkg.go.dev (LOW-confidence provider); architecture decisions are HIGH-confidence (first-party codebase analysis + established Go patterns)
 
 ---
 
 ## Scope of This Document
 
-This document covers ONLY the stack additions and integration decisions needed to implement the v1.4.0 corpus features. It does NOT re-research the existing harness (Go 1.25, Bubble Tea v2, cilium/ebpf, fsnotify, cosign, etc.) — those decisions are locked and documented in the archived prior-milestone STACK.md.
+This document covers ONLY the stack additions and integration decisions needed for the v1.6.0 push/aggregator/signing layer. The existing harness stack (Go 1.25, Bubble Tea v2, cilium/ebpf, fsnotify, cosign CI tooling, etc.) is locked and NOT re-researched here.
 
-The five questions this research answers:
-1. Schema representation — four-layer struct with conditional fields
-2. Corpus store integrity — plain append vs hash-chaining vs content-addressing
-3. Adjudication engine — off-hot-path design
-4. Push-envelope signing primitive — Ed25519 vs cosign for v1 (emitted-only)
-5. Non-reversible hashing for repo_fingerprint and fleet_node_id
+The four questions this research answers:
+
+1. **Aggregator server** — stdlib `net/http` vs framework vs broker for the org self-hosted endpoint
+2. **Push transport** — SSE vs long-poll vs pub/sub broker (NATS/MQTT/Redis) given single-binary + no-CGO + self-host + minimal-deps
+3. **Signing layer** — how to populate the frozen `SigningBlock`, per-push verification, replay protection; reuse vs extend
+4. **Aggregator binary placement** — new `beekeeper aggregate` subgroup in the same binary vs separate module
 
 ---
 
@@ -24,354 +24,292 @@ The five questions this research answers:
 
 | Question | Decision |
 |----------|----------|
-| Schema representation | New `CorpusRecord` struct embedding `AuditRecord`, with four typed layer sub-structs; `source_surface` enum controls conditional field population via `omitempty` |
-| Corpus store | Plain O_APPEND NDJSON file — NO hash chaining in v1; file is owner-only 0600, same as audit log; one optional `prev_hash` field reserved for v1.1 activation |
-| Adjudication engine | Async goroutine, channel-fed, writes to a dedicated `corpus.ndjson` file; pure function `Adjudicate(CorpusRecord) (Outcome, error)` with no I/O |
-| Signing primitive | `crypto/ed25519` stdlib — zero deps, 64-byte sig, Go-team maintained; key generated once into `~/.beekeeper/corpus-signing.key`; `signing` block populated with issuer + sig + issued_at + nonce but NOT transmitted in v1 |
-| Non-reversible hashing | `crypto/hmac` + `crypto/sha256` over a per-install salt stored in `~/.beekeeper/state.json`; output is hex-encoded 64-char string; v2.0 anonymization step becomes `hmac(community_salt, repo_path)` — a 1-line rewire |
+| Aggregator server | `net/http` stdlib mux — zero deps, same pattern as the existing `beekeeper gateway` daemon |
+| Push transport | SSE over `net/http` — HTTP-native, proxy-transparent, auto-reconnect via `Last-Event-ID`, trivially handles 5–100 org machines; NATS/MQTT ruled out |
+| Push signing | `crypto/ed25519` stdlib (already in `internal/corpus/signer.go`) — extend with `VerifyEnvelope`; aggregator has its own key pair separate from per-machine keys |
+| Replay protection | In-memory nonce cache + `issued_at` bounds check; restart-window caveat documented |
+| Rate limiting | `golang.org/x/time/rate v0.15.0` — the ONE new go.mod entry; token bucket, no CGO |
+| Aggregator storage | JSON enrollment file + NDJSON corpus store (mirrors existing patterns) — zero new deps for first slice |
+| Binary placement | Same binary: `beekeeper aggregate serve` subcommand group — reuses all existing config/audit/IPC/Cobra infra |
+| Receive-side client | `net/http` SSE client + `internal/catalog/sync.go` ETag pattern for offline pull-sync |
+
+**Net go.mod change:** ONE new direct dependency — `golang.org/x/time v0.15.0`.
 
 ---
 
-## New Go Code — Zero New External Dependencies
+## What Is REUSED (No go.mod Changes)
 
-All capabilities for v1.4.0 are achievable with:
-- Go 1.25 stdlib only (`crypto/ed25519`, `crypto/hmac`, `crypto/sha256`, `crypto/rand`, `encoding/json`, `sync`, `time`, `os`, `path/filepath`)
-- Already-present modules in go.mod (`github.com/home-beekeeper/beekeeper/internal/audit`, `internal/quarantine`, `internal/policy`, `internal/platform`)
+Every item below requires NO new dependency. Extend or call directly.
 
-**No new entries to go.mod are required for any Phase 22–25 deliverable.**
+### `internal/corpus/signer.go` — extend, do not rewrite
 
----
+`LoadOrCreateSigningKey(keyPath string)` and `SignEnvelope(env PushEnvelope, keyPath string)` are already implemented and production-ready. The aggregator reuses `LoadOrCreateSigningKey` to generate its own key pair at `<StateDir>/aggregate/aggregator-signing.key` (separate from the per-machine corpus signing key at `<StateDir>/corpus-signing.key`).
 
-## 1. Four-Layer Event Schema
-
-### Design
-
-The corpus record extends the existing `AuditRecord` rather than replacing it. `AuditRecord` is written by every decision surface (`check`, `gateway`, `sentry`, `watch`, `scan`). The corpus layer is a POST-DECISION enrichment: same record, promoted into the corpus with the outcome layer attached.
+Add one new function alongside the existing ones:
 
 ```go
-// internal/corpus/types.go
-
-// CorpusRecord is one NDJSON line in the corpus store.
-// It embeds the original AuditRecord (the behavior and decision layers)
-// and adds the outcome and context layers. The push envelope fields
-// are populated at emit time; the signing block is populated when
-// transport exists (v1.1+) but is defined and reserved from v1.
-//
-// Source: beekeeper-corpus-milestone-prd.md §3.1, §3.5
-type CorpusRecord struct {
-    // Embed the existing AuditRecord — carries behavior + decision layers.
-    // Embedded as a named field to avoid JSON namespace collisions.
-    audit.AuditRecord `json:",inline"` // or explicit field with tag
-
-    // --- Outcome layer (THE MOAT) ---
-    WasCorrect         *bool  `json:"was_correct,omitempty"` // nil = unresolved
-    TrueLabel          string `json:"true_label,omitempty"`   // malicious|benign|policy_correct|unresolved
-    AdjudicationSource string `json:"adjudication_source,omitempty"` // see §3.2
-    ResolvedAt         string `json:"resolved_at,omitempty"` // RFC3339; empty until adjudicated
-
-    // --- Context layer ---
-    ClusterID         string `json:"cluster_id,omitempty"`        // binds correlated non-agent incidents
-    BaselineDeviation string `json:"baseline_deviation,omitempty"` // "low"|"medium"|"high"|""
-    RepoFingerprint   string `json:"repo_fingerprint,omitempty"`   // HMAC-SHA256 hex, non-reversible
-    FleetNodeID       string `json:"fleet_node_id,omitempty"`     // HMAC-SHA256 hex, anonymized
-    Scope             string `json:"scope"`                        // always present: org_only|community_shareable
-
-    // --- Schema/ruleset versioning ---
-    CorpusSchemaVersion  string `json:"corpus_schema_version"` // "1.0"
-    RulesetVersion       string `json:"ruleset_version,omitempty"` // mirrors decision.RulesetVersion
-
-    // --- Push envelope (populated at emit, NOT transmitted in v1) ---
-    PushEnvelope *PushEnvelope `json:"push_envelope,omitempty"`
-}
-
-// BehaviorLayer holds the source-surface-specific conditional fields.
-// Conditional population: fields are only set when source_surface matches.
-// This mirrors the PRD §3.1 "conditional fields per source_surface" design.
-// NOTE: source_surface itself lives in AuditRecord.Endpoint / a new
-// SourceSurface field added to AuditRecord (see Integration section).
-type PushEnvelope struct {
-    Signature    EnvelopeSignature `json:"signature"`
-    TrueLabel    string            `json:"true_label"`
-    ConfidenceTier string          `json:"confidence_tier"` // watch|enforce
-    SourceCount  int               `json:"source_count"`
-    Scope        string            `json:"scope"`           // org_only|community_shareable
-    ActionHint   string            `json:"action_hint"`     // watch_and_block only; never auto_purge
-    Signing      *SigningBlock     `json:"signing,omitempty"` // nil in v1; populated in v1.1+
-}
-
-type EnvelopeSignature struct {
-    PackageOrExtensionID string   `json:"package_or_extension_id"`
-    Version              string   `json:"version"`
-    BehaviorSignatureHash string  `json:"behavior_signature_hash"` // SHA-256 of canonical behavior fields
-    IOCs                 []string `json:"iocs,omitempty"` // domains, DNS-tunnel pattern, dead-drop pattern
-}
-
-// SigningBlock is defined from v1 so the wire format is frozen.
-// Fields are populated when transport exists (v1.1+).
-// In v1, this block is populated locally for format validation but never transmitted.
-type SigningBlock struct {
-    Issuer    string `json:"issuer"`    // Ed25519 public key hex (DER) or "local"
-    Signature string `json:"signature"` // base64url-encoded Ed25519 signature over canonical envelope bytes
-    IssuedAt  string `json:"issued_at"` // RFC3339
-    Nonce     string `json:"nonce"`     // base64url-encoded 16 random bytes (crypto/rand)
-}
+// VerifyEnvelope verifies that env.Signing was produced by the Ed25519 key
+// matching pubKey. Uses canonicalSigningInput (already in signer.go) to
+// reconstruct the signed bytes. Returns false on any error (fail-closed).
+func VerifyEnvelope(env PushEnvelope, pubKey ed25519.PublicKey) bool
 ```
 
-### Conditional fields per source_surface
+This is the receive-side counterpart to `SignEnvelope`. The pattern mirrors `internal/catalog/verify.go`'s `VerifySignatureWithKey` exactly (same `ed25519.Verify` call, same canonical-bytes approach).
 
-The PRD specifies conditional fields (e.g. `agent_id` only for agent-mediated surfaces, `rule_id` only for Sentry). This is already handled by the existing `AuditRecord` via `omitempty` tags. The corpus layer does not need a separate conditional-field mechanism — it reads from the embedded `AuditRecord` where conditional fields are already populated or absent.
+### `internal/catalog/verify.go` — pattern reuse
 
-For the four new schema-level fields (`cluster_id`, `baseline_deviation`, `repo_fingerprint`, `fleet_node_id`), all use `omitempty`. The `source_surface` field should be added to `AuditRecord` as a new `SourceSurface string json:"source_surface,omitempty"` field (alongside the existing `Endpoint` field) to make the branch key explicit.
+`VerifySignatureWithKey(e Entry, pubKey ed25519.PublicKey) bool` establishes the pattern: canonical JSON → `ed25519.Verify`. `VerifyEnvelope` is the same pattern applied to `PushEnvelope` using the already-implemented `canonicalSigningInput` from `signer.go`. No changes to `verify.go` itself.
 
-### Schema versioning
+### `internal/catalog/sync.go` — pull-fallback pattern
 
-`corpus_schema_version: "1.0"` is a constant string embedded in every `CorpusRecord` at creation time by the corpus writer. When the schema evolves, the reader switches on this field. No external versioning library required — plain string comparison.
+`SyncConditional` with `If-None-Match` / 304 short-circuit is the exact pattern for the offline pull-sync fallback endpoint (`GET /v1/corpus`). The aggregator exposes this endpoint; the receive-side client calls it with the same conditional-GET logic. The `SyncResult.ETag` / `NotModified` semantics map 1:1. No changes to `sync.go`.
 
-`ruleset_version` mirrors whatever the policy engine reports and is copied from the decision at record creation time.
+### `internal/audit/http_sink.go` — submit-client pattern
 
----
+`HTTPSink.Write` (POST a single NDJSON record, fire-and-forget, 5-second timeout) is the pattern for the machine-side corpus record submission to the aggregator. The push submit client in `internal/push/submit.go` follows this pattern with the addition of the Ed25519 auth header. No changes to `http_sink.go`.
 
-## 2. Corpus Store — Append-Only NDJSON, No Hash Chaining in v1
+### `internal/audit/sink.go` — `Sink` interface
 
-### Decision: Plain O_APPEND, owner-only 0600, `corpus.ndjson`
+The aggregator writes its own audit trail through the existing `Sink` interface and `MultiSink` fan-out. No changes.
 
-**Rationale:** The corpus store is an owner-only local file (`~/.beekeeper/audit/corpus.ndjson`). The threat model for a local file owned by a single user is: the OS filesystem ACL is the integrity boundary. The attacker who can modify `corpus.ndjson` already has code execution as the owner — they can also zero the audit log, kill the daemon, and modify the binary. Hash chaining provides tamper-evidence for multi-party audit trails (e.g. a WORM log shipped to a SOC SIEM). For a single-owner local file, the implementation overhead of hash chaining does not improve the security posture.
+### `crypto/ed25519`, `crypto/rand`, `encoding/json`, `net/http`, `sync` (all stdlib)
 
-**What hash chaining DOES NOT help here:**
-- The attacker who can modify the corpus file is already inside the owner's session
-- There is no external verifier to present the chain to in v1
-- Chain breakage detection requires a reader that holds the prior state — adds complexity on the write path (serialization of "last hash" record under mutex, or a separate state file)
+All used without any new dependency. `http.NewResponseController(w).Flush()` (Go 1.20+, stable in Go 1.25) handles SSE flushing without `http.Flusher` type assertion.
 
-**What to do instead:**
-- Same `O_APPEND|O_CREATE|O_WRONLY` pattern as `audit.Writer`
-- Same `platform.SetOwnerOnly` enforcement on every write
-- Same mutex-guarded concurrent writes
-- One reserved field: `"prev_hash": ""` in the struct (populated as empty string in v1). This is a forward-reserved placeholder so v1.1 can populate it for org aggregator chain verification without a schema migration. The field is present but empty — readers must treat empty `prev_hash` as "chain not yet established."
+### `github.com/spf13/cobra` (already in go.mod v1.10.2)
 
-**The `corpus.ndjson` writer is a thin wrapper over the existing `audit.Writer` pattern**, not a separate implementation. Use `audit.NewWriterWithOptions` with a different path, or create a parallel `corpus.NewWriter` in `internal/corpus/` that delegates to the same file-open pattern. Reuse `audit.Sink` interface for fan-out if the same remote sinks are desired — but remote sinks for corpus records require explicit opt-in (v1 default: file only, no remote transmission).
-
-**Corpus store path:** `~/.beekeeper/audit/corpus.ndjson` (sibling of `beekeeper.ndjson`). Uses the same `StateDir` + `/audit/` lookup. Same rotation thresholds as audit log (configurable, default unlimited in v1, add rotation cap in v1.1 when corpus volume is better understood).
-
-**Confirmed NOT over-engineered for v1:**
-- No content-addressing (CAS) — adds directory-per-record overhead, no benefit for sequential corpus reads
-- No Merkle tree — requires an anchor store external to the file
-- No database (SQLite, bbolt, etc.) — adds a new dep, overkill for a sequential-write append-only log
-- No hash chaining in v1 — no multi-party verifier exists yet
+`beekeeper aggregate serve|enroll|join|status` subcommand group added to the existing Cobra root. No version change needed.
 
 ---
 
-## 3. Adjudication Engine — Off Hot Path
+## What Is Genuinely NEW
 
-### Design
+### New External Dependency
 
-The adjudication engine MUST NOT run on the hook handler goroutine (`beekeeper check` is sub-100ms). It runs as an async goroutine in the watch/daemon tier.
+| Library | Version | Purpose | Why |
+|---------|---------|---------|-----|
+| `golang.org/x/time` | `v0.15.0` | Rate limiting aggregator `/v1/push` endpoint per enrolled machine | Token-bucket `rate.NewLimiter(r, b)` — thread-safe, no CGO, BSD-3-Clause, already-used x/ family pattern; prevents a compromised machine from flooding the aggregator or faking corroboration counts via rapid-fire identical pushes |
 
-```go
-// internal/corpus/adjudicator.go
+**go.mod addition:**
 
-// AdjudicationResult is the outcome assignment produced by the engine.
-// It is a pure value type — no I/O.
-type AdjudicationResult struct {
-    TrueLabel          string    // malicious|benign|policy_correct|unresolved
-    AdjudicationSource string    // catalog_confirmation|forensic_review|breach_confirmation|
-                                  // user_override|downstream_clean|benign_explained
-    SourceCount        int       // number of independent sources confirming this adjudication
-    ConfidenceTier     string    // watch (1 source) | enforce (2+ sources)
-    WasCorrect         *bool     // nil = unresolved; true/false after adjudication
-    ResolvedAt         time.Time // zero value = unresolved
-}
-
-// Adjudicate is a PURE FUNCTION — no I/O, no goroutines, no side effects.
-// It derives an AdjudicationResult from the CorpusRecord's decision and
-// outcome signals available at call time.
-//
-// Callers (the async adjudication goroutine) are responsible for writing
-// the result back to the corpus store.
-func Adjudicate(rec CorpusRecord, signals AdjudicationSignals) AdjudicationResult
+```
+require (
+    ...
+    golang.org/x/time v0.15.0
+    ...
+)
 ```
 
-`AdjudicationSignals` is a value type carrying what is known at adjudication time:
-- `CatalogConfirmed bool` — a later catalog sync confirmed this package/extension
-- `UserAllowed bool` — the developer explicitly allowed a blocked action
-- `SubsequentIncidents int` — count of downstream alerts linked by `cluster_id`
-- `SourcesConfirming []string` — which catalog sources independently confirmed
+`golang.org/x/time` is in the same `golang.org/x/` family as `golang.org/x/sys`, `golang.org/x/sync`, `golang.org/x/net`, and `golang.org/x/term` — all already present as direct or indirect deps. Adding it is consistent with the established dep discipline. [LOW confidence on version — verified against pkg.go.dev 2026-06-30]
 
-The pure function contract mirrors `internal/policy` — no I/O means the adjudication logic is independently testable and fuzzable without file system setup.
+### New Internal Packages
 
-### Async delivery
+Two new packages, both CGO-free, no new external deps beyond `golang.org/x/time`.
+
+#### `internal/aggregator/` — the org aggregator server
+
+```
+internal/aggregator/
+    server.go       # net/http mux; /v1/push, /v1/events (SSE), /v1/corpus endpoints
+    enrollment.go   # enrolled-machines.json loader; machine Ed25519 public key registry
+    auth.go         # per-request machine authentication (Ed25519 signed timestamp+body-hash)
+    nonce.go        # in-memory nonce cache; TTL-based eviction; restart-window caveat
+    fanout.go       # SSE subscriber registry (sync.Map of chan []byte); fan-out broadcast
+    ratelimit.go    # per-machine token-bucket limiter using golang.org/x/time/rate
+```
+
+#### `internal/push/` — receive-side push client + actuator
+
+```
+internal/push/
+    client.go       # SSE receive client; connects to aggregator; auto-reconnect via Last-Event-ID
+    verify.go       # calls corpus.VerifyEnvelope; rejects unverified or replayed pushes
+    actuator.go     # watch_and_block dispatch: Sentry watch arm, catalog overlay update, First Responder arm
+    submit.go       # machine-side submission to aggregator /v1/push (HTTPS POST + Ed25519 auth header)
+    pull.go         # offline pull-sync fallback; mirrors catalog.SyncConditional pattern with ETag
+```
+
+---
+
+## Detailed Design Decisions
+
+### 1. Aggregator Server: stdlib `net/http` mux
+
+The aggregator is a simple three-endpoint HTTP server:
+- `POST /v1/push` — receives a signed `PushEnvelope` from an enrolled machine
+- `GET /v1/events` — SSE fan-out of aggregator-signed envelopes to subscribed machines
+- `GET /v1/corpus` — pull-sync fallback; returns NDJSON of the org corpus with ETag
+
+`http.NewServeMux()` (Go 1.25) handles the routing. The aggregator listens on a configurable address (default `127.0.0.1:4100`) and is intended to sit behind a TLS-terminating reverse proxy (nginx, Caddy) in org deployments. The aggregator does not handle TLS itself — the same pattern as `beekeeper gateway` (MCP proxy listens on localhost, TLS is the operator's concern).
+
+No framework (Gin, Chi, Echo) is warranted. The route surface is three endpoints. Any framework would add a new go.mod entry larger than the problem it solves.
+
+### 2. Push Transport: SSE over stdlib `net/http`
+
+**Why SSE, not NATS/MQTT/Redis/long-poll/WebSocket:**
+
+| Transport | New Deps | CGO Risk | Self-Host Burden | Binary Impact | Verdict |
+|-----------|----------|----------|-----------------|---------------|---------|
+| SSE (stdlib) | 0 | None | None | ~0 | **USE** |
+| Long-poll (stdlib) | 0 | None | None | ~0 | Fallback only — less efficient, same deps |
+| NATS embedded | ~20MB+ lib | None | None (embedded) | Unacceptable | REJECT — bloat violates minimal-deps |
+| NATS server (external) | Client only | None | Requires separate NATS binary | Small | REJECT — violates single-binary/self-host (org must run TWO binaries) |
+| MQTT | MQTT client | None | Requires broker (Mosquitto/EMQX) | Small | REJECT — same broker problem as NATS |
+| Redis pub/sub | go-redis | None | Requires Redis | Small | REJECT — external service, org complexity |
+| WebSocket | nhooyr.io or gorilla | None | None | Medium | REJECT — SSE achieves identical push semantics with zero deps; WebSocket adds handshake/frame complexity |
+
+SSE is HTTP/1.1 text over a persistent connection. The handler pattern is:
+1. Set `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `Connection: keep-alive`
+2. Register the client's channel in `fanout.go`'s subscriber registry
+3. Select on `r.Context().Done()` (client disconnect) and the fan-out channel
+4. Write `data: <json>\n\n` and call `http.NewResponseController(w).Flush()`
+
+Clients reconnect automatically using `Last-Event-ID` (the nonce of the last received envelope) — the aggregator replays any envelopes the client missed since that nonce from the corpus NDJSON store.
+
+**When to graduate to NATS:** If the org fleet exceeds ~500 machines or needs JetStream message persistence (guaranteed delivery, replay, retention policies beyond what the corpus NDJSON provides), embed `github.com/nats-io/nats-server/v2/server` as a library. At that scale the binary size cost is justified. The `internal/aggregator/fanout.go` channel registry is designed to be swappable — the aggregator API contracts (`/v1/push`, `/v1/events`, `/v1/corpus`) remain identical regardless of the underlying fan-out mechanism.
+
+### 3. Signing Layer: Aggregator Key + `VerifyEnvelope`
+
+**Two separate Ed25519 key pairs:**
+
+| Key | Path | Owner | Purpose |
+|-----|------|-------|---------|
+| Per-machine corpus signing key | `<StateDir>/corpus-signing.key` | Machine | Signs corpus records when submitted to the aggregator; already generated by `LoadOrCreateSigningKey` in v1.4.0 |
+| Aggregator signing key | `<StateDir>/aggregate/aggregator-signing.key` | Aggregator | Signs outgoing push envelopes so machines can verify they came from the org aggregator, not a compromised relay |
+
+The aggregator key is generated via the same `LoadOrCreateSigningKey` function at first start of `beekeeper aggregate serve`. The org admin distributes the aggregator's public key to enrolled machines as a hex string in config or via `beekeeper aggregate join --aggregator-key <hex>`.
+
+**Submit flow (machine → aggregator):**
+
+The machine calls `corpus.SignEnvelope(env, machineKeyPath)` to populate `env.Signing` with `issuer="machine:<machine-pubkey-hex>"`, then POSTs to `/v1/push` with:
+```
+X-Beekeeper-Machine: <machine-pubkey-hex>
+X-Beekeeper-Nonce: <same nonce as env.Signing.Nonce>
+X-Beekeeper-Issued-At: <same RFC3339 as env.Signing.IssuedAt>
+```
+
+The aggregator:
+1. Looks up `X-Beekeeper-Machine` in the enrollment registry
+2. Calls `corpus.VerifyEnvelope(env, machinePubKey)` — rejects if false
+3. Checks nonce not seen before (nonce cache) — rejects replay
+4. Checks `|now - IssuedAt| < 5 minutes` — rejects stale
+5. Deduplicates by `(PackageOrExtensionID, Version, BehaviorSignatureHash)` — skips if already in corpus
+6. Re-signs with aggregator key: `signedEnv = SignEnvelope(env, aggregatorKeyPath)` then sets `signedEnv.Signing.Issuer = "agg:<agg-pubkey-hex>"`
+7. Writes to corpus NDJSON + fans out to SSE subscribers
+
+**Fan-out flow (aggregator → machines):**
+
+SSE event body is the re-signed `PushEnvelope` JSON. Receiving machine calls `corpus.VerifyEnvelope(env, aggregatorPubKey)` — rejects if false — then dispatches to `actuator.go`.
+
+**Nonce cache design:**
 
 ```go
-// internal/corpus/engine.go
-
-// Engine receives CorpusRecord values from decision surfaces and adjudicates
-// them asynchronously, writing confirmed results back to the corpus store.
-type Engine struct {
-    ch     chan CorpusRecord
-    writer *Writer // corpus.ndjson writer
-    // ...
+// internal/aggregator/nonce.go
+type NonceCache struct {
+    mu      sync.Mutex
+    entries map[string]time.Time // nonce hex → expiry time
 }
 
-// Submit adds a record to the adjudication queue. Non-blocking drop on
-// full channel (fail-open for the adjudication queue — the hot path
-// is never blocked; a dropped record stays in the corpus as "unresolved").
-func (e *Engine) Submit(rec CorpusRecord) {
-    select {
-    case e.ch <- rec:
-    default:
-        // queue full: log and continue; record stays unresolved in audit log
+// Seen returns true if nonce was already processed (replay detected).
+// If not seen, records it with expiry = now + 10 minutes.
+// Evicts expired entries on every call (amortized O(n) cleanup).
+func (c *NonceCache) Seen(nonce string, issuedAt time.Time) bool
+```
+
+The 10-minute expiry (5-minute validity window + 5-minute grace) is conservative. Restart caveat: if the aggregator restarts, the in-memory cache is empty and a replay within the window is possible. This is documented as an accepted risk for v1.6.0 first slice; durable nonce storage (bbolt) is the v1.7+ hardening path.
+
+### 4. Machine Enrollment: JSON File, No New Deps
+
+Enrollment is managed via a single JSON file at `<StateDir>/aggregate/enrolled-machines.json`:
+
+```json
+{
+  "schema_version": "1.0",
+  "machines": [
+    {
+      "pubkey_hex": "aabbcc...",
+      "label": "alice-laptop",
+      "enrolled_at": "2026-06-30T12:00:00Z",
+      "rate_limit_rps": 10
     }
+  ]
 }
 ```
 
-Channel buffer size: 1024 (empirically matches the max audit burst observed in v1.2.0 dogfood). The adjudication goroutine drains the channel and writes corpus records; it does not block the decision surfaces.
+The org admin edits this file (or uses `beekeeper aggregate enroll <pubkey-hex> --label <name>`). The aggregator loads it at startup and watches it with `fsnotify` (already in go.mod) for hot-reload without daemon restart.
 
-**Integration point with First Responder:** When `Adjudicate` returns `TrueLabel: "malicious"` with `SourceCount >= 2` (enforce tier), the engine emits a `QuarantineCard` event on the TUI event bus. The TUI arms the card via the existing Bubble Tea message loop. Purge is never automatic — the card is a UI prompt only.
+Machine enrollment flow:
+1. Machine: `beekeeper aggregate enroll-machine` → calls `LoadOrCreateSigningKey` (idempotent), prints `pubkey_hex` to stdout
+2. Org admin: runs `beekeeper aggregate enroll <pubkey-hex> --label <name>` on the aggregator host → appends to `enrolled-machines.json`
+3. Machine: `beekeeper aggregate join --url https://agg.corp --aggregator-key <agg-pubkey-hex>` → starts SSE subscription
 
----
+### 5. Aggregator Storage: JSON + NDJSON, No New Deps for First Slice
 
-## 4. Push-Envelope Signing Primitive — `crypto/ed25519` (stdlib)
+| Data | Storage | Rationale |
+|------|---------|-----------|
+| Enrolled machines | `enrolled-machines.json` | Admin-edited; fsnotify hot-reload; small (<100 entries in typical org) |
+| Received envelopes (deduplicated org corpus) | `<StateDir>/aggregate/corpus.ndjson` (append-only, 0600) | Mirrors existing corpus store pattern; dedup set loaded into memory on startup |
+| Nonce cache | In-memory `NonceCache` | Small (10-minute TTL); restart opens brief replay window (documented) |
+| SSE subscriber connections | In-memory `sync.Map[string, chan []byte]` | Ephemeral; SSE clients reconnect automatically |
 
-### Decision: `crypto/ed25519` stdlib, NOT cosign/sigstore for the local signing block
+**Why NOT bbolt for v1.6.0:** bbolt v1.5.0 is pure Go and CGO-free, but adds ~700KB binary weight and a new go.mod entry for a problem that JSON + NDJSON files already solve at the cardinality of a typical org fleet (5–100 machines, dozens to hundreds of corpus records). The v1.6.0 first slice is a minimal end-to-end proof; durability requirements harden across the v1.1–1.9 band.
 
-**Rationale:**
+**bbolt as the v1.7+ upgrade path:** When the aggregator needs durable nonce storage (preventing replay across restarts) or richer per-machine corpus querying, add `go.etcd.io/bbolt v1.5.0`. The `enrollment.go` and `nonce.go` interfaces are designed as seams that swap storage backends without changing the aggregator HTTP surface. bbolt is pure Go, no CGO — it satisfies all constraints and is the correct choice at that point.
 
-| Criterion | `crypto/ed25519` stdlib | cosign/sigstore |
-|-----------|------------------------|-----------------|
-| Dependencies | Zero (stdlib) | Large dep tree (sigstore, go-containerregistry, etc.) |
-| No CGO | YES | YES |
-| Offline operation | YES — keygen and sign are pure local operations | Partially — keyless mode requires Fulcio/Rekor network; keyed mode works offline |
-| Key size | 64-byte private key, 32-byte public key | PEM-wrapped; larger key material |
-| Signature size | 64 bytes | Variable (bundle includes cert chain) |
-| Suitable for local per-record signing | YES | Overkill — cosign is optimized for artifact bundles, not per-record inline signing |
-| Forward compatible with cosign/sigstore | YES — cosign supports Ed25519 keys; the `signing.signature` field value is algorithm-agnostic | N/A |
-| Existing usage in repo | cosign is CI-only (not imported as a Go library in the binary) | cosign is the release-signing tool, not an in-binary dependency |
-| Confidence | HIGH (pkg.go.dev/crypto/ed25519, Go 1.13+ stable API) | HIGH for release signing; WRONG tool for in-process local signing |
+### 6. Same Binary: `beekeeper aggregate` Subcommand Group
 
-The `signing` block in the push envelope is designed for the future v1.1 org aggregator to verify that a push came from a known org machine. Ed25519 is the right primitive for this: compact key material, fast verification, 64-byte signatures, constant-time operations in Go stdlib, and no CGO.
+`beekeeper aggregate serve` is a new daemon mode alongside the existing `beekeeper gateway`, `beekeeper watch`, and `beekeeper catalogs watch` daemons. The aggregator:
+- Loads config via the existing layered config system (`internal/config`)
+- Writes its audit trail via the existing `audit.MultiSink`
+- Uses the existing `internal/platform.StateDir()` for key/enrollment/corpus paths
+- Is wired via a new `cmd/beekeeper/aggregate.go` Cobra file (same thin-wiring pattern as `cmd/beekeeper/gateway.go`)
 
-Cosign/sigstore is the right tool for release artifact signing (already used in CI). It is the wrong tool for a per-corpus-record inline signing field inside a local NDJSON file. Adding sigstore as an in-binary Go import would add ~30+ indirect dependencies and require network access for keyless signing mode.
+A separate module would require a separate release pipeline, separate signing key, separate docs, and a separate distribution channel. The aggregator is 4–5 source files in `internal/aggregator/` plus Cobra wiring — it belongs in the same binary.
 
-**Key lifecycle in v1:**
-- `beekeeper corpus init` generates an Ed25519 key pair using `crypto/ed25519.GenerateKey(crypto/rand.Reader)` and persists the private key to `~/.beekeeper/corpus-signing.key` (0600, `platform.SetOwnerOnly`) encoded as raw 64-byte PEM or hex
-- The public key is written to `~/.beekeeper/state.json` under `corpus.signing_pubkey`
-- In v1, the signing block is populated locally but never transmitted — it serves as a format freeze and local self-integrity check
-- In v1.1, the org aggregator receives the public key out-of-band and uses it to verify incoming pushes
+### 7. Receive-Side Actuator Integration
 
-**Nonce generation:** `crypto/rand.Read(nonce[:])` where `nonce` is a `[16]byte`. Encoded as base64url. This is already the pattern used elsewhere in the codebase for random identifiers.
+`internal/push/actuator.go` dispatches a verified `watch_and_block` envelope to three existing surfaces:
 
-**What is signed:** The canonical bytes of the push envelope (excluding the `signing` block itself), JSON-marshaled with sorted keys. The signing input is `sha256.Sum256(canonical)` — sign the digest, not the full payload, consistent with Ed25519ph conventions (though bare Ed25519 `Sign` also works; the prehash variant is available via `SignWithOptions` in Go 1.20+).
+| Surface | What actuator calls | Existing code |
+|---------|---------------------|---------------|
+| Sentry watch | `internal/sentry.AddWatchRule(pkg, version)` | Existing Sentry watch API |
+| Catalog overlay | `internal/catalog.NewMultiIndexWithOverlay` path — add org-push entry to the local overlay | `internal/catalog/local_overlay.go` (already wired to `beekeeper check` hot path since FRB-05 fix) |
+| First Responder | Emit `QuarantineCardMsg` on the TUI event bus | Existing message type (v1.4.0 Phase 24) |
 
-**Why NOT RSA, ECDSA P-256, or other curves:**
-- RSA: 256-byte signatures, slow keygen, no advantage over Ed25519 for this use case
-- ECDSA P-256: 71-byte DER signatures on average, requires explicit low-S normalization to be canonical, more foot-guns than Ed25519
-- Ed25519: 64-byte fixed-size signatures, deterministic (no random nonce needed per sign), fastest Go stdlib option, already used by sigstore for HashEdDSA (Ed25519ph) — forward-compatible
-
-**Forward compatibility with sigstore:**  Sigstore's Trail of Bits audit (January 2026) confirmed Ed25519 is the recommended algorithm for new sigstore deployments moving to cryptographic agility. When v2.0 introduces a community corpus host, the same Ed25519 key material can be wrapped in a cosign bundle for external verification — no algorithm migration needed.
-
----
-
-## 5. Non-Reversible Hashing — `crypto/hmac` + `crypto/sha256`
-
-### Decision: HMAC-SHA256 with per-install salt
-
-**For `repo_fingerprint`:**
-```go
-// Produces a non-reversible, consistent fingerprint of a repository path.
-// salt is loaded from ~/.beekeeper/state.json on first use and generated
-// once via crypto/rand if absent. Same salt = same fingerprint across runs
-// on the same machine (enables correlation). Different salt on each machine
-// = different fingerprint (prevents cross-machine correlation without consent).
-func RepoFingerprint(repoPath, salt string) string {
-    mac := hmac.New(sha256.New, []byte(salt))
-    mac.Write([]byte(filepath.Clean(repoPath)))
-    return hex.EncodeToString(mac.Sum(nil)) // 64-char hex string
-}
-```
-
-**For `fleet_node_id`:**
-```go
-// Produces a non-reversible, consistent identifier for this machine.
-// Combines hostname + OS + a random per-install salt (same source as above).
-// In v2.0, replacing salt with community_salt produces a pseudonymous
-// fleet_node_id that enables community-level fleet analytics without exposing
-// the raw hostname.
-func FleetNodeID(hostname, goos, salt string) string {
-    mac := hmac.New(sha256.New, []byte(salt))
-    mac.Write([]byte(hostname + "|" + goos))
-    return hex.EncodeToString(mac.Sum(nil))
-}
-```
-
-**Why HMAC-SHA256 over plain SHA-256:**
-- Plain SHA-256 of a repo path is reversible in practice — an attacker with a corpus of repo paths can preimage-attack it
-- HMAC with a secret salt is non-reversible without the salt
-- The salt is per-install and never leaves the machine in v1 (in `~/.beekeeper/state.json`, same owner-only file)
-- `crypto/hmac.Equal` for comparison avoids timing side-channels
-- Standard library, zero new dependencies
-
-**v2.0 anonymization step is wiring, not redesign:**
-The v2.0 "anonymization step" (PRD §7) that promotes a record from `org_only` to `community_shareable` is: replace `local_salt` with `community_salt` in the HMAC computation. The `community_salt` is published by the community host; the `fleet_node_id` in the exported record uses it, making the ID pseudonymous at the community level (machines with the same community salt can be correlated for threat-cluster analysis, but the raw hostname is never exposed). This is a one-function swap — no schema change, no new library.
-
-**Salt storage:** `state.json` under `corpus.local_salt` (32 random bytes, hex-encoded). Generated once by `beekeeper corpus init` via `crypto/rand.Read`. The existing `internal/platform.StateDir()` function already manages this file.
-
----
-
-## Integration Points with Existing Code
-
-### `internal/audit` — minimal extension
-
-1. Add `SourceSurface string json:"source_surface,omitempty"` to `AuditRecord` in `types.go`. This field was implicit in `Endpoint` but the corpus schema names it explicitly as the `behavior.source_surface` branch key.
-
-2. `RedactRecord` in `redact.go` must be extended to redact the new corpus fields that carry attacker-influenced strings: `RepoFingerprint` is already hashed (safe), `FleetNodeID` is already hashed (safe), `IOCs` in `EnvelopeSignature` must go through `RedactStringSlice` (the IOC list may contain domains from attacker-controlled packages).
-
-3. `audit.Sink` interface is reused for corpus fan-out. The corpus writer implements `Sink` — same `Write(rec)` / `Close()` contract. `NewMultiSink` in `sink.go` is NOT modified; the corpus writer is wired separately in the daemon's startup sequence.
-
-### `internal/quarantine` — read-only integration
-
-The adjudication engine does NOT call `quarantine.MoveTyped`. It emits a TUI event (`QuarantineCardMsg`) carrying the `quarantine.Manifest` fields. The TUI handler then prompts the user and calls `quarantine.MoveTyped` on confirmation. This preserves the human-gated constraint from PRD §3.4 ("Purge stays a local human-confirmed action").
-
-### `internal/watch/crossref.go` — `ScanHit` binding
-
-After `CrossReference` returns `[]ScanHit`, the caller (watch daemon) submits a `CorpusRecord` to the adjudication engine for each hit with `CorroborationCount >= 2`. The `ScanHit.Decision` fields map directly to the corpus behavior/decision layers. No changes to `crossref.go` itself.
-
-### `internal/policy` — pure function boundary maintained
-
-The adjudication engine's `Adjudicate()` function is a pure function library (no I/O, no goroutines). It lives in `internal/corpus/adjudicator.go` and mirrors the `internal/policy` constraint. The async engine in `internal/corpus/engine.go` is the I/O layer that calls the pure function and writes results.
-
----
-
-## New Package: `internal/corpus/`
-
-```
-internal/corpus/
-    types.go           # CorpusRecord, PushEnvelope, SigningBlock, AdjudicationResult
-    adjudicator.go     # Pure function: Adjudicate(CorpusRecord, AdjudicationSignals) AdjudicationResult
-    engine.go          # Async goroutine: Engine, Submit, drain loop
-    writer.go          # CorpusWriter wrapping audit.Writer pattern; corpus.ndjson
-    signer.go          # Ed25519 keygen, Sign, key persistence; uses crypto/ed25519 + crypto/rand
-    fingerprint.go     # RepoFingerprint, FleetNodeID; uses crypto/hmac + crypto/sha256
-    scope.go           # Scope constants (OrgOnly, CommunityShareable); scope promotion guard
-    schema_version.go  # CorpusSchemaVersion = "1.0" const + future version gates
-```
+The actuator is NOT on the hot path. It runs in the SSE client goroutine, which is separate from `beekeeper check`.
 
 ---
 
 ## What NOT to Add
 
-| Avoid | Why | What to Use Instead |
-|-------|-----|---------------------|
-| Any new entry in go.mod | Zero justified by v1.4.0 scope | Go stdlib throughout |
-| Hash chaining in v1 | Over-engineering for a local owner-only file; no external verifier exists; adds write-path complexity | Plain O_APPEND + `prev_hash: ""` placeholder reserved for v1.1 |
-| `github.com/sigstore/cosign` as in-binary Go import | 30+ transitive deps; designed for artifact bundles not per-record inline signing; cosign stays CI-only | `crypto/ed25519` stdlib |
-| SQLite / bbolt / badger | No random-access query need in v1; sequential NDJSON is sufficient; adds deps | `corpus.ndjson` NDJSON append |
-| Content-addressable store (IPFS style) | Adds per-record directory overhead; overkill for a local sequential log | NDJSON append |
-| External JWT library | JWT is not appropriate for the signing block (wrong format; JWTs are credentials, not signatures) | Raw Ed25519 signature in `signing.signature` field |
-| `encoding/json/v2` (experimental) | Not covered by Go 1 compat promise; API may change in Go 1.26 | `encoding/json` stdlib |
-| A separate corpus DB schema divorced from AuditRecord | Duplicates the behavior/decision layer; makes forensic cross-referencing harder | `CorpusRecord` embeds `AuditRecord` |
-| Network transport in v1 | PRD §3 non-goal: "No network transmission of corpus data" | Local file only; remote sinks opt-in gated behind a "data leaves this machine" warning (same as audit) |
-| Merkle tree or blockchain-style anchoring | No anchor store exists; no external verifier; implementation cost far exceeds benefit for local-only use case | Reserved `prev_hash` field for future chaining |
-| `auto_purge` action in push envelope | PRD §3.5 hard constraint: "auto_purge is never present in a pushable envelope" | `watch_and_block` only in `ActionHint` |
-| Promotion of `scope` from `org_only` to `community_shareable` without anonymization | PRD §3.6: promotion is explicit + anonymization-gated | Scope field is set at birth; promotion path is v2.0 |
+| Do Not Add | Why | What to Use Instead |
+|------------|-----|---------------------|
+| NATS server or client lib | Requires a separate broker process or ~20MB embedded lib; violates single-binary + minimal-deps constraint | SSE over stdlib `net/http` |
+| MQTT client + broker | Same broker-dependency problem as NATS | SSE |
+| `nhooyr.io/websocket` or `gorilla/websocket` | SSE achieves identical push semantics at zero dep cost; WebSocket handshake/frame complexity adds no value for unidirectional aggregator→machine push | SSE |
+| `go-redis/redis` | External Redis service required; defeats self-host single-binary constraint | In-memory fan-out channels + NDJSON |
+| `go.etcd.io/bbolt` | Correct choice but premature for first slice; JSON + NDJSON is sufficient for 5–100 machines | JSON enrollment file + NDJSON corpus; revisit for v1.7+ |
+| `modernc.org/sqlite` | ~15MB binary impact, overkill for corpus cardinality | JSON + NDJSON |
+| Any JWT library | JWT is a credential format, not a signature format; raw Ed25519 over the canonical envelope bytes is already implemented in `corpus/signer.go` | `crypto/ed25519` + `corpus.SignEnvelope` |
+| `github.com/sigstore/cosign` (as Go lib) | Designed for artifact bundles, not per-record inline signing; 30+ transitive deps; stays CI-only | `crypto/ed25519` stdlib |
+| `google.golang.org/grpc` + protobuf | Binary format adds build toolchain complexity; JSON/NDJSON is sufficient at corpus cardinality | `encoding/json` + `net/http` |
+| Any CGO-touching library | Hard constraint from CLAUDE.md: "No CGO in core" | — |
+| A separate `beekeeper-aggregate` module/binary | Splits the release pipeline, signing key, and distribution channel; the aggregator is 4–5 files | `beekeeper aggregate serve` subcommand in the same binary |
+| Promoted scope (`community_shareable`) in push envelopes | PRD §6 explicitly defers community feed to §7 (a later milestone); all org pushes are `org_only` | `scope: "org_only"` in all v1.6.0 envelopes |
+| `auto_purge` in any push envelope | Compile-time guard via `ActionHint` typed constant; `auto_purge` is not a defined `ActionHint` constant | `ActionHintWatchAndBlock` only |
+| TLS in the aggregator binary | Org deploys behind nginx/Caddy; aggregator listens on localhost by default; same pattern as `beekeeper gateway` | Reverse proxy for TLS |
+| Signed HTTP (HTTP Signatures) spec | Heavier than needed; raw Ed25519 signed request headers achieve the same machine authentication at zero deps | Custom `X-Beekeeper-Sig` header |
+
+---
+
+## Installation / go.mod Changes
+
+```bash
+# The one new direct dependency
+go get golang.org/x/time@v0.15.0
+```
+
+No other `go get` commands are needed. All other capabilities come from existing deps or stdlib.
 
 ---
 
@@ -379,33 +317,31 @@ internal/corpus/
 
 | Area | Confidence | Basis |
 |------|------------|-------|
-| Schema representation | HIGH | Existing `AuditRecord` pattern in `internal/audit/types.go` is proven; extension via embedding is idiomatic Go |
-| Corpus store integrity approach | HIGH | Owner-only local file threat model is well-understood; hash chaining literature confirms it adds value only for multi-party audit trails |
-| Adjudication engine design | HIGH | Mirrors existing pure-function policy engine constraint; async channel pattern is idiomatic for off-hot-path work in this codebase |
-| Ed25519 signing primitive | HIGH | `crypto/ed25519` is Go stdlib since 1.13; Ed25519 confirmed supported by sigstore (Trail of Bits 2026 audit); pkg.go.dev verified |
-| HMAC-SHA256 for fingerprinting | HIGH | `crypto/hmac` + `crypto/sha256` is Go stdlib; keyed hash non-reversibility is cryptographically established; v2 rewire is trivially one-function swap |
-| Zero new external deps | HIGH | All required primitives are in stdlib or already-present packages |
+| SSE as push transport | HIGH | Pure stdlib, established Go pattern, confirmed zero CGO, handles 5–100 machines trivially; NATS/MQTT/WebSocket rejection is well-reasoned against concrete constraints |
+| `golang.org/x/time/rate` version | LOW | Verified against pkg.go.dev on 2026-06-30; v0.15.0 is current; x/ packages have no stable v1 tag |
+| `crypto/ed25519` reuse for push verification | HIGH | First-party codebase — `signer.go` and `catalog/verify.go` already implement the full pattern; `VerifyEnvelope` is a 10-line addition |
+| Same binary placement | HIGH | Matches every prior daemon (gateway, watch, catalogs watch); Cobra wiring pattern is proven |
+| JSON/NDJSON aggregator storage | HIGH | Mirrors v1.4.0 corpus store exactly; cardinality argument (5–100 machines) is conservative |
+| bbolt deferral | HIGH | v1.6.0 scope is first slice; JSON suffices; bbolt decision criteria (durable nonce, rich queries) are not triggered yet |
+| NATS/MQTT rejection | HIGH | Both require a separate broker process or large embedded lib — directly violates the single-binary self-host constraint stated in the question |
 
 ---
 
 ## Sources
 
-- [pkg.go.dev/crypto/ed25519](https://pkg.go.dev/crypto/ed25519) — Ed25519 GenerateKey, Sign, Verify; Go stdlib since 1.13; constant-time operations confirmed. HIGH confidence.
-- [pkg.go.dev/crypto/hmac](https://pkg.go.dev/crypto/hmac) — HMAC keyed hashing, `hmac.Equal` for timing-safe comparison. HIGH confidence.
-- [pkg.go.dev/crypto/rand](https://pkg.go.dev/crypto/rand) — cryptographically secure nonce generation. HIGH confidence.
-- [github.com/golang/go/blob/master/src/crypto/ed25519/ed25519.go](https://github.com/golang/go/blob/master/src/crypto/ed25519/ed25519.go) — Source-confirmed: `PrivateKeySize = 64`, `SignatureSize = 64`, deterministic signing. HIGH confidence.
-- [blog.trailofbits.com/2026/01/29/building-cryptographic-agility-into-sigstore/](https://blog.trailofbits.com/2026/01/29/building-cryptographic-agility-into-sigstore/) — Sigstore 2026 cryptographic agility audit: Ed25519 (HashEdDSA/Ed25519ph) confirmed as recommended algorithm for new sigstore deployments. HIGH confidence.
-- [docs.sigstore.dev/cosign/signing/signing_with_containers/](https://docs.sigstore.dev/cosign/signing/signing_with_containers/) — Cosign algorithm support: RSA, ECDSA, Ed25519. HIGH confidence.
-- [tracehold.ai/blog/immutable-audit-log-hmac-hash-chain/](https://tracehold.ai/blog/immutable-audit-log-hmac-hash-chain/) — Hash chaining for audit logs: confirms value is in multi-party tamper-evidence, not single-owner local files. MEDIUM confidence (blog source).
-- [dev.to/robertatkinson3570/the-architecture-behind-tamper-proof-audit-logs-56ek](https://dev.to/robertatkinson3570/the-architecture-behind-tamper-proof-audit-logs-56ek) — Tamper-proof audit log architecture; confirms the verifier requirement for hash chaining. MEDIUM confidence (blog source).
-- Context7 fetch `/golang/go` — `encoding/json` struct tags, `omitempty` behavior, `crypto/rand.Read` API. HIGH confidence.
-- `C:\Users\Bantu\mzansi-agentive\beekeeper\internal\audit\types.go` — Existing `AuditRecord` struct; embedding target for `CorpusRecord`. HIGH confidence (first-party source).
-- `C:\Users\Bantu\mzansi-agentive\beekeeper\internal\audit\writer.go` — Existing `Writer` pattern (O_APPEND, SetOwnerOnly, mutex, sink fan-out); reused for corpus writer. HIGH confidence.
-- `C:\Users\Bantu\mzansi-agentive\beekeeper\internal\quarantine\quarantine.go` — `MoveTyped`, `Manifest`; confirmed read-only integration (no direct call from adjudication engine). HIGH confidence.
-- `C:\Users\Bantu\mzansi-agentive\beekeeper\internal\watch\crossref.go` — `ScanHit`, `CrossReference`; the seam where corpus records are submitted for adjudication. HIGH confidence.
-- `C:\Users\Bantu\mzansi-agentive\beekeeper\go.mod` — Confirmed no existing sigstore/cosign Go library import; cosign is CI tooling only. HIGH confidence.
-- `C:\Users\Bantu\mzansi-agentive\beekeeper\beekeeper-corpus-milestone-prd.md` — Authoritative scope document; all decisions traced to §3.1–§3.6 requirements. HIGH confidence.
+- [pkg.go.dev/golang.org/x/time/rate](https://pkg.go.dev/golang.org/x/time/rate) — v0.15.0 (Feb 11, 2026); `NewLimiter`, `Allow`, `Wait`, `Reserve`; BSD-3-Clause. LOW confidence (webfetch).
+- [pkg.go.dev/go.etcd.io/bbolt](https://pkg.go.dev/go.etcd.io/bbolt) — v1.5.0 (Jun 3, 2026); pure Go confirmed; `Open`, `Update`, `View`, `Bucket.Put/Get`. LOW confidence (webfetch).
+- [freecodecamp.org/news/how-to-implement-server-sent-events-in-go](https://www.freecodecamp.org/news/how-to-implement-server-sent-events-in-go/) — SSE handler pattern, broker pattern, `http.Flusher` / `ResponseController.Flush()`. LOW confidence (web).
+- [docs.nats.io/nats-concepts/overview/compare-nats](https://docs.nats.io/nats-concepts/overview/compare-nats) — NATS fan-out capabilities; confirmed single-binary for NATS server itself but as a SEPARATE binary. LOW confidence (web).
+- `C:\Users\Bantu\mzansi-agentive\beekeeper\internal\corpus\signer.go` — `LoadOrCreateSigningKey`, `SignEnvelope`, `canonicalSigningInput`; first-party. HIGH confidence.
+- `C:\Users\Bantu\mzansi-agentive\beekeeper\internal\corpus\types.go` — frozen `PushEnvelope`, `SigningBlock`, `ActionHint`, `ActionHintWatchAndBlock`; first-party. HIGH confidence.
+- `C:\Users\Bantu\mzansi-agentive\beekeeper\internal\catalog\verify.go` — `VerifySignatureWithKey` Ed25519 pattern; first-party. HIGH confidence.
+- `C:\Users\Bantu\mzansi-agentive\beekeeper\internal\catalog\sync.go` — ETag/If-None-Match conditional GET pattern; first-party. HIGH confidence.
+- `C:\Users\Bantu\mzansi-agentive\beekeeper\internal\audit\http_sink.go` — HTTPS POST fire-and-forget submit pattern; first-party. HIGH confidence.
+- `C:\Users\Bantu\mzansi-agentive\beekeeper\internal\audit\sink.go` — `Sink` interface, `MultiSink` fan-out; first-party. HIGH confidence.
+- `C:\Users\Bantu\mzansi-agentive\beekeeper\go.mod` — confirmed existing deps; `golang.org/x/time` not currently present; Go 1.25. HIGH confidence.
+- `C:\Users\Bantu\mzansi-agentive\beekeeper\beekeeper-corpus-milestone-prd.md` §6 — authoritative scope; self-host aggregation constraints. HIGH confidence.
 
 ---
 
-*v1.4.0 corpus stack researched: 2026-06-13*
+*v1.6.0 corpus push/aggregator/signing stack researched: 2026-06-30*

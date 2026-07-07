@@ -22,6 +22,11 @@ func FuzzIPCMessage(f *testing.F) {
 	_ = Encode(&validBuf, IPCCommand{Kind: CmdStatusRequest})
 	f.Add(validBuf.Bytes())
 
+	// Seed corpus — valid encoded CmdWatchArm (ACT-02 bare reload signal).
+	var watchArmBuf bytes.Buffer
+	_ = Encode(&watchArmBuf, IPCCommand{Kind: CmdWatchArm})
+	f.Add(watchArmBuf.Bytes())
+
 	// Zero-length buffer.
 	f.Add([]byte{})
 

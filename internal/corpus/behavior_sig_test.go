@@ -99,6 +99,38 @@ func TestBehaviorSigHash(t *testing.T) {
 	})
 }
 
+// TestNormalizeNetworkDestIPv6 verifies the Phase 32 bracket-aware IPv6 fix:
+//   - Bare IPv6 addresses (multiple colons, no brackets) are returned unchanged.
+//   - Bracketed IPv6 [host]:port strips only the ":port" suffix after the closing bracket.
+//   - hostname:port and IPv4:port still strip the port (existing behavior preserved).
+//   - All forms are lowercased.
+//
+// Covers: T-32-03 (IPv6 mis-normalization fix).
+func TestNormalizeNetworkDestIPv6(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		// Existing behavior (must remain unchanged):
+		{"evil.example.com:443", "evil.example.com"},
+		{"192.168.1.1:8080", "192.168.1.1"},
+		{"evil.example.com", "evil.example.com"},
+		// Bare IPv6 — previously buggy (was truncated to ":"); now must be preserved:
+		{"::1", "::1"},
+		{"fe80::1", "fe80::1"},
+		{"::ffff:192.0.2.1", "::ffff:192.0.2.1"},
+		// Bracketed IPv6 with port — strip port suffix after closing bracket:
+		{"[::1]:443", "[::1]"},
+		{"[2001:db8::1]:8080", "[2001:db8::1]"},
+	}
+	for _, tt := range tests {
+		got := normalizeNetworkDest(tt.input)
+		if got != tt.want {
+			t.Errorf("normalizeNetworkDest(%q) = %q, want %q", tt.input, got, tt.want)
+		}
+	}
+}
+
 // TestScanClusterID verifies the SCHEMA-02 stable key:
 //   - Same (pkg, version, fp) → same 16-char hex ID across calls
 //   - Different version → different ID (version-sensitive)

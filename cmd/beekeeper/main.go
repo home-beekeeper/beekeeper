@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +28,7 @@ import (
 	"github.com/home-beekeeper/beekeeper/internal/catalog"
 	"github.com/home-beekeeper/beekeeper/internal/check"
 	"github.com/home-beekeeper/beekeeper/internal/config"
+	"github.com/home-beekeeper/beekeeper/internal/corpus"
 	"github.com/home-beekeeper/beekeeper/internal/editorinit"
 	"github.com/home-beekeeper/beekeeper/internal/gateway"
 	"github.com/home-beekeeper/beekeeper/internal/hooks"
@@ -98,6 +100,135 @@ var runFirstResponderFn = func(ctx context.Context, cfg watch.FirstResponderConf
 	return err
 }
 
+// sseSubscribeFn is the seam maybeStartSSESubscribe calls to start the
+// outbound long-lived SSE subscribe (PUSH-04). Mirrors runFirstResponderFn:
+// production code always resolves to corpus.SSESubscribe; cmd tests replace
+// it with a capturing stub to assert wiring without a live aggregator.
+var sseSubscribeFn = corpus.SSESubscribe
+
+// maybeStartSSESubscribe starts the outbound long-lived SSE subscribe
+// goroutine — hosted by the persistent `catalogs watch` foreground daemon,
+// which holds ctx for its full Ctrl+C-bounded lifetime — when an aggregator
+// is configured, and reports whether it did.
+//
+// It returns false (no goroutine started, zero HTTP calls) when cfg.Push is
+// nil or cfg.Push.AggregatorURL is empty — the same PUSH-02-style no-op gate
+// used by pushNewlyConfirmedMalicious (catalogs_daemon.go). This function
+// performs no outbound network I/O of its own beyond resolving path
+// defaults; SSESubscribe/sseSubscribeFn owns the actual connection.
+//
+// The onEvent closure passed to sseSubscribeFn replaces the Phase 34
+// transport-only stub (T-34-16): it calls ReceiveAndActuate, the real
+// fail-closed verify+actuate pipeline (Phase 35). The durable replay-defense
+// nonce store (plan 35-01) is opened ONCE here, for this daemon's full
+// Ctrl+C-bounded lifetime, and closed on ctx.Done — never open/close
+// per-envelope (35-RESEARCH.md Pitfall 3). If the nonce store cannot be
+// opened, or the pinned org public key cannot be loaded, the failure is
+// logged and the SSE stream still starts, but ReceiveAndActuate's own
+// fail-closed guards (VerifyEnvelopeSignature returns false when the key is
+// empty; the explicit NonceStore==nil check) make every received envelope
+// reject rather than silently skip verification — this stays fail-closed
+// without crashing the watch loop.
+func maybeStartSSESubscribe(ctx context.Context, cfg config.Config) bool {
+	if cfg.Push == nil || cfg.Push.AggregatorURL == "" {
+		return false
+	}
+
+	stateDir, err := platform.StateDir()
+	if err != nil {
+		// Cannot resolve the state directory — cannot resolve key/cert paths.
+		// Log best-effort and skip the SSE stream; it must never block the
+		// catalog watch loop or fail the command (mirrors PUSH-02 fail-open
+		// discipline for the fan-out path).
+		fmt.Fprintf(os.Stderr, "beekeeper: catalogs watch: sse subscribe: resolve state dir: %v\n", err)
+		return false
+	}
+
+	// Default-then-override path resolution, mirroring
+	// pushNewlyConfirmedMalicious's established <StateDir>/corpus contract.
+	corpusDir := filepath.Join(stateDir, "corpus")
+	pushCfg := corpus.PushClientConfig{
+		AggregatorURL:           cfg.Push.AggregatorURL,
+		EnrollmentKeyPath:       filepath.Join(corpusDir, "corpus-push-enrollment.key"),
+		EnrollmentCertPath:      filepath.Join(corpusDir, "corpus-push-enrollment.crt"),
+		OrgCACertPath:           filepath.Join(corpusDir, "org-ca.crt"),
+		OrgSigningPublicKeyPath: filepath.Join(corpusDir, "org-signing-public.key"),
+	}
+	if cfg.Push.EnrollmentKeyPath != "" {
+		pushCfg.EnrollmentKeyPath = cfg.Push.EnrollmentKeyPath
+	}
+	if cfg.Push.EnrollmentCertPath != "" {
+		pushCfg.EnrollmentCertPath = cfg.Push.EnrollmentCertPath
+	}
+	if cfg.Push.OrgCACertPath != "" {
+		pushCfg.OrgCACertPath = cfg.Push.OrgCACertPath
+	}
+	if cfg.Push.OrgSigningPublicKeyPath != "" {
+		pushCfg.OrgSigningPublicKeyPath = cfg.Push.OrgSigningPublicKeyPath
+	}
+
+	// Open the durable nonce store ONCE for this daemon's lifetime and close
+	// it on ctx.Done. A failure here is logged and non-fatal: ReceiveAndActuate
+	// checks NonceStore == nil and rejects every envelope rather than skip
+	// the replay check (fail-closed).
+	var nonceStore *corpus.NonceStore
+	if store, nsErr := corpus.Open(filepath.Join(corpusDir, "replay-nonces.db")); nsErr != nil {
+		fmt.Fprintf(os.Stderr, "beekeeper: catalogs watch: sse subscribe: open nonce store: %v\n", nsErr)
+	} else {
+		nonceStore = store
+		go func() {
+			<-ctx.Done()
+			_ = nonceStore.Close()
+		}()
+	}
+
+	// Load the pinned org public key (raw 32 bytes, written by Phase 34's
+	// FetchAndPinOrgKey). A missing/malformed key is logged and non-fatal:
+	// corpus.VerifyEnvelopeSignature fails closed (returns false) whenever
+	// len(pubKey) == 0, so every envelope rejects at the signature-verify
+	// step rather than skip verification.
+	var orgPubKey ed25519.PublicKey
+	if keyBytes, keyErr := os.ReadFile(pushCfg.OrgSigningPublicKeyPath); keyErr != nil {
+		fmt.Fprintf(os.Stderr, "beekeeper: catalogs watch: sse subscribe: read pinned org key: %v\n", keyErr)
+	} else if len(keyBytes) != ed25519.PublicKeySize {
+		fmt.Fprintf(os.Stderr, "beekeeper: catalogs watch: sse subscribe: pinned org key at %q is %d bytes, want %d\n",
+			pushCfg.OrgSigningPublicKeyPath, len(keyBytes), ed25519.PublicKeySize)
+	} else {
+		orgPubKey = ed25519.PublicKey(keyBytes)
+	}
+
+	// Resolve the same StateDir-relative paths the rest of the CLI uses.
+	// Failures are logged and non-fatal (empty path) — CrossReference and the
+	// audit writer both degrade gracefully on an empty/unresolvable path.
+	catalogDir, catErr := platform.CatalogDir()
+	if catErr != nil {
+		fmt.Fprintf(os.Stderr, "beekeeper: catalogs watch: sse subscribe: resolve catalog directory: %v\n", catErr)
+	}
+	auditDir, auditErr := platform.AuditDir()
+	auditPath := ""
+	if auditErr != nil {
+		fmt.Fprintf(os.Stderr, "beekeeper: catalogs watch: sse subscribe: resolve audit directory: %v\n", auditErr)
+	} else {
+		auditPath = filepath.Join(auditDir, "beekeeper.ndjson")
+	}
+
+	deps := ActuatorDeps{
+		OrgPubKey:         orgPubKey,
+		NonceStore:        nonceStore,
+		MaxEnvelopeAgeSec: cfg.MaxEnvelopeAgeSec(),
+		CatalogDir:        catalogDir,
+		QuarantineDir:     filepath.Join(stateDir, "quarantine"),
+		AuditPath:         auditPath,
+		TargetsPath:       filepath.Join(stateDir, "sentry-targets.json"),
+		SockPath:          filepath.Join(stateDir, "sentry.sock"),
+	}
+
+	go sseSubscribeFn(ctx, pushCfg, func(data []byte, id string) {
+		ReceiveAndActuate(ctx, data, id, deps)
+	})
+	return true
+}
+
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:          "beekeeper",
@@ -140,6 +271,9 @@ func newRootCmd() *cobra.Command {
 		newDiagCmd(),
 		// config set with audit logging.
 		newConfigCmd(),
+		// Phase 32: org PKI bootstrap, aggregator daemon, and machine enrollment (AGG-01, ENROLL-01).
+		newAggregateCmd(),
+		newEnrollCmd(),
 	)
 
 	return root
@@ -588,6 +722,16 @@ func newCatalogsCmd() *cobra.Command {
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
+
+			// Phase 34 (PUSH-04): start the outbound long-lived SSE fan-out
+			// subscribe alongside the catalog.Watch loop below — only when an
+			// aggregator is configured. The persistent ctx built above (lives
+			// until Ctrl+C) is what makes `catalogs watch` the correct host
+			// for this goroutine (the scheduled one-shot `catalogs sync` exits
+			// after each run and cannot hold a long-lived connection).
+			if maybeStartSSESubscribe(ctx, beekeeperCfg) {
+				fmt.Fprintln(cmd.OutOrStdout(), "Subscribing to aggregator fan-out (outbound SSE)...")
+			}
 
 			client := &http.Client{Timeout: 30 * time.Second}
 			cfg := catalog.WatchConfig{

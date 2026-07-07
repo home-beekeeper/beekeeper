@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/home-beekeeper/beekeeper/internal/catalog"
+	"github.com/home-beekeeper/beekeeper/internal/config"
 	"github.com/home-beekeeper/beekeeper/internal/corpus"
 	"github.com/home-beekeeper/beekeeper/internal/notify"
 	"github.com/home-beekeeper/beekeeper/internal/platform"
@@ -215,6 +217,14 @@ func runCatalogsSync(cmd *cobra.Command, force bool) error {
 						fmt.Fprintf(errOut, "beekeeper: catalog overlay: add entry: %v\n", ovErr)
 					}
 				}
+
+				// Phase 33 (PUSH-02/PUSH-03): off-hot-path push pass. Pushes each
+				// newly-confirmed-malicious, not-yet-pushed record to the org
+				// aggregator via corpus.PushNewlyConfirmed, deduped across repeated
+				// hourly syncs by the pushed-clusters sidecar (O-8). Never called
+				// from internal/check/handler.go (same off-hot-path discipline as
+				// RunAdjudicationBatch/ReadMaliciousRecords, Pitfall 5).
+				pushNewlyConfirmedMalicious(cmd, cfg, stateDir, malicious, errOut)
 			}
 		}
 	}
@@ -329,6 +339,83 @@ func buildOverlayEntry(rec corpus.CorpusRecord) catalog.Entry {
 		SourceURL:        "",
 		CatalogSignature: "", // MUST be empty — unsigned → warn-only per Pitfall 3
 		CatalogSource:    "local-overlay",
+	}
+}
+
+// pushNewlyConfirmedMalicious is the Phase 33 (PUSH-02/PUSH-03) off-hot-path
+// push pass. For each record in malicious whose ClusterID is not yet present
+// in the pushed-clusters sidecar (O-8), it calls corpus.PushNewlyConfirmed and
+// then marks the ClusterID pushed, so the same confirmed-malicious record is
+// pushed exactly once across repeated hourly sync runs (Pitfall 4).
+//
+// The pass is a complete no-op when cfg.Push is nil or AggregatorURL is empty
+// — belt-and-suspenders with PushNewlyConfirmed's own no-op gate — so a
+// machine with no aggregator configured sees zero behavior change.
+//
+// FAIL-OPEN (PUSH-02): PushNewlyConfirmed's own contract already returns nil
+// on every error path, but this function additionally never returns an error
+// itself and never aborts the loop on a single record's failure — a push or
+// sidecar-write error is logged to errOut and the pass continues. Nothing
+// here is ever propagated into runCatalogsSync's return value.
+//
+// CALLER CONSTRAINT (mirrors ReadMaliciousRecords, Pitfall 5): off-hot-path
+// only. MUST NOT be called from internal/check/handler.go.
+func pushNewlyConfirmedMalicious(cmd *cobra.Command, cfg config.Config, stateDir string, malicious []corpus.CorpusRecord, errOut io.Writer) {
+	if cfg.Push == nil || cfg.Push.AggregatorURL == "" {
+		return // no aggregator configured — no-op (PUSH-02)
+	}
+
+	corpusDir := filepath.Join(stateDir, "corpus")
+	pushCfg := corpus.PushClientConfig{
+		AggregatorURL:      cfg.Push.AggregatorURL,
+		EnrollmentKeyPath:  filepath.Join(corpusDir, "corpus-push-enrollment.key"),
+		EnrollmentCertPath: filepath.Join(corpusDir, "corpus-push-enrollment.crt"),
+		OrgCACertPath:      filepath.Join(corpusDir, "org-ca.crt"),
+	}
+	// Config override, mirroring enroll.go's default-then-override pattern.
+	if cfg.Push.EnrollmentKeyPath != "" {
+		pushCfg.EnrollmentKeyPath = cfg.Push.EnrollmentKeyPath
+	}
+	if cfg.Push.EnrollmentCertPath != "" {
+		pushCfg.EnrollmentCertPath = cfg.Push.EnrollmentCertPath
+	}
+	if cfg.Push.OrgCACertPath != "" {
+		pushCfg.OrgCACertPath = cfg.Push.OrgCACertPath
+	}
+
+	sidecarPath := filepath.Join(corpusDir, "pushed-clusters.json")
+	pushed, loadErr := corpus.LoadPushedClusters(sidecarPath)
+	if loadErr != nil {
+		// Fail safe: log and proceed as if nothing has been pushed yet rather
+		// than skipping the whole pass (a sidecar read failure must not
+		// silently stop confirmed-malicious records from ever being pushed).
+		fmt.Fprintf(errOut, "beekeeper: corpus push: load pushed-clusters sidecar: %v\n", loadErr)
+		pushed = make(map[string]bool)
+	}
+
+	live := make(map[string]bool, len(malicious))
+	for _, rec := range malicious {
+		clusterID := rec.AuditRecord.ClusterID
+		if clusterID == "" {
+			continue // no stable identity to dedup on — skip (matches ReadMaliciousRecords key derivation)
+		}
+		live[clusterID] = true
+		if pushed[clusterID] {
+			continue // already pushed this record — idempotence (Pitfall 4)
+		}
+
+		// PushNewlyConfirmed is fail-open by contract (PUSH-02, internal/corpus/push_client.go):
+		// its error return is never propagated to runCatalogsSync or beekeeper check.
+		if pushErr := corpus.PushNewlyConfirmed(cmd.Context(), pushCfg, rec); pushErr != nil {
+			fmt.Fprintf(errOut, "beekeeper: corpus push: %v\n", pushErr)
+		}
+		if markErr := corpus.MarkClusterPushed(sidecarPath, clusterID); markErr != nil {
+			fmt.Fprintf(errOut, "beekeeper: corpus push: mark %q pushed: %v\n", clusterID, markErr)
+		}
+	}
+
+	if pruneErr := corpus.PrunePushedClusters(sidecarPath, live); pruneErr != nil {
+		fmt.Fprintf(errOut, "beekeeper: corpus push: prune pushed-clusters sidecar: %v\n", pruneErr)
 	}
 }
 

@@ -125,11 +125,13 @@ func (a App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.quarantineIncident = IncidentModel{}
 				continue
 			}
-			// Background catalog-quarantine from a scheduled sync (FRSP-01/02): raise
-			// the catalog-quarantine card so an operator with the TUI open sees it.
-			// Skip when a sentry critical is already showing (it takes precedence).
+			// Background catalog-quarantine from a scheduled sync (FRSP-01/02) OR a
+			// fleet-push containment (ACT-04, RecordType "fleet_push_quarantine"):
+			// raise the quarantine card so an operator with the TUI open sees the
+			// live First Responder incident. Skip when a sentry critical is already
+			// showing (it takes precedence).
 			if !a.critical && !a.quarantineAlert &&
-				(rec.RecordType == "catalog_quarantine" || rec.RecordType == "pending-quarantine") {
+				(rec.RecordType == "catalog_quarantine" || rec.RecordType == "pending-quarantine" || rec.RecordType == "fleet_push_quarantine") {
 				pending := rec.RecordType == "pending-quarantine"
 				a.quarantineAlert = true
 				a.quarantineIncident = CatalogQuarantineIncidentFromRecord(rec, pending)

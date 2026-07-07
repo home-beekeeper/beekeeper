@@ -6,6 +6,7 @@ package notify
 import (
 	"os"
 	"runtime"
+	"testing"
 
 	"github.com/gen2brain/beeep"
 )
@@ -26,6 +27,15 @@ var notifyFunc func(title, message string, icon any) error = beeep.Notify
 // must not rely on a notification having been delivered.
 func Notify(cfg Config, title, message string) {
 	if !cfg.Enabled {
+		return
+	}
+
+	// Never emit a real desktop notification while running under `go test`.
+	// Cross-package tests that exercise the notify path (e.g. the first-responder
+	// evaluator gate in cmd/beekeeper, which drives runCatalogsSync's hardcoded
+	// NotifyConfig{Enabled:true} and cannot stub the unexported watch.notifyFn)
+	// would otherwise leak toasts into the developer's live desktop session.
+	if testing.Testing() {
 		return
 	}
 

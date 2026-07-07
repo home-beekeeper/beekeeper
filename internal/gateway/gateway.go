@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -135,10 +136,27 @@ func Start(ctx context.Context, cfg Config) error {
 		}
 	}
 
-	// Aggregate all three sources into a MultiIndex. Mirrors handler.go:194-213.
+	// Aggregate all four sources into a MultiIndex. Mirrors handler.go:233-251.
 	// Nil adapters are skipped. Closes INT-BLOCK-3: gateway now performs
 	// multi-source corroboration identical to the hook handler.
-	multiIdx := catalog.NewMultiIndex(bbIdx, osvAdapter, socketAdapter)
+	// The overlay is a fourth optional source (local-overlay; nil when absent →
+	// fail-closed-safe, no overlay match = no escalation). NewMultiIndexWithOverlay
+	// silently leaves Overlay=nil when overlayPath is empty or the file cannot be
+	// opened, so a first-run machine with no local-overlay.idx proceeds exactly as
+	// before — no error, no fail-open, no behavior change (FRB-05 fail-closed guard).
+	var overlayPath string
+	if cfg.CacheDir != "" {
+		overlayPath = filepath.Join(cfg.CacheDir, "local-overlay.idx")
+	}
+	multiIdx := catalog.NewMultiIndexWithOverlay(bbIdx, osvAdapter, socketAdapter, overlayPath)
+	// Close ONLY the overlay index in a dedicated defer. The Bumblebee index is
+	// already closed by the existing `defer bbIdx.Close()` above.
+	// Calling multiIdx.Close() would double-close bbIdx — DO NOT do that.
+	defer func() {
+		if multiIdx.Overlay != nil {
+			_ = multiIdx.Overlay.Close()
+		}
+	}()
 
 	// Step 3: write gateway state (token + port + PID) to state.json (0o600).
 	st := GatewayState{

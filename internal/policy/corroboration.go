@@ -133,6 +133,28 @@ type CorroborationOutcome struct {
 	ConfidenceTier string // "watch" (count < BlockAt) | "enforce" (count >= BlockAt)
 }
 
+// ConfidenceTierFromCount is the single canonical source of truth for the
+// count>=BlockAt tier rule (see CorroborationOutcome for the full contract).
+// It is a pure function — no I/O, no goroutines, no side effects — and takes
+// only the already-in-scope int and CorroborationThresholds types, so it adds
+// no new imports.
+//
+// CRITICAL: this derives the tier from count >= t.BlockAt, NEVER from
+// level == "block" (Pitfall 4 / 2FA invariant). A single-source
+// critical-severity block (severity override BlockAt:1) has level "block" but
+// count 1, and must map to "watch" here — it records the corroboration tier,
+// not the enforcement action.
+//
+// Reused by both CorroborateOutcome (below) and the Phase 35 receive-side
+// actuator, which re-derives the tier from env.SourceCount instead of
+// trusting the aggregator-asserted confidence_tier string (ACT-05).
+func ConfidenceTierFromCount(count int, t CorroborationThresholds) string {
+	if count >= t.BlockAt {
+		return "enforce"
+	}
+	return "watch"
+}
+
 // CorroborateOutcome is an exported wrapper over the unexported corroborate()
 // function, returning only the fields the corpus adjudication engine needs.
 // It is a pure function — no I/O, no goroutines, no side effects.
@@ -142,10 +164,7 @@ type CorroborationOutcome struct {
 // See CorroborationOutcome for the tier-mapping contract.
 func CorroborateOutcome(matches []CatalogMatch, t CorroborationThresholds) CorroborationOutcome {
 	_, _, count, _, _ := corroborate(matches, t)
-	tier := "watch"
-	if count >= t.BlockAt {
-		tier = "enforce"
-	}
+	tier := ConfidenceTierFromCount(count, t)
 	return CorroborationOutcome{SourceCount: count, ConfidenceTier: tier}
 }
 

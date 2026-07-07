@@ -22,6 +22,9 @@
 - ✅ **v1.5.0 — "Install Posture"** — Phases 26–31 (shipped 2026-06-22 as release `v1.1.0`)
   Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Requirements: [`milestones/v1.5.0-REQUIREMENTS.md`](milestones/v1.5.0-REQUIREMENTS.md). Audit: `tech_debt` (zero blockers) — [`milestones/v1.5.0-MILESTONE-AUDIT.md`](milestones/v1.5.0-MILESTONE-AUDIT.md). Maintainer-signed `v1.1.0` tag on merged `main`. *Internal GSD number v1.5.0 (decoupled from the parked v1.1.0 "Pollen" milestone); released publicly as v1.1.0.*
 
+- 🔄 **v1.6.0 — "Corpus Flywheel / Team-Enterprise First Responder"** — Phases 32–36 (IN PROGRESS — started 2026-06-30)
+  Goal: Propagate the adjudicated-corpus moat across an org's machines via a self-hosted aggregator + signed push + receive-side scan-and-arm, with no maintained cloud and no fleet-pushable destructive action. Scope: `beekeeper-corpus-milestone-prd.md` §6 (first slice — minimal end-to-end two-machine containment loop). Requirements: [`REQUIREMENTS.md`](REQUIREMENTS.md).
+
 ## Phases
 
 <details>
@@ -108,6 +111,130 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 
 </details>
 
+### v1.6.0 "Corpus Flywheel / Team-Enterprise First Responder" (Phases 32–36) — IN PROGRESS
+
+- [x] **Phase 32: Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate** - Three-key model, org CA + per-machine enrollment certs, aggregator TLS gate, nonce wire-format fix before any transport code (completed 2026-07-01)
+- [x] **Phase 33: Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate** - Signed push, aggregator verify + fleet corroboration, per-machine rate-limiting, aggregator-side action_hint string check + fuzz gate (completed 2026-07-06)
+- [x] **Phase 34: Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot** - SSE fan-out, org re-sign per machine, bounded worker pool, signed offline catch-up state snapshot (completed 2026-07-07)
+- [x] **Phase 35: Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring** - Four-step containment arm, durable bbolt nonce store, independent corroboration, receiver fuzz gate, FRB-05 overlay wiring (completed 2026-07-07)
+- [ ] **Phase 36: End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit** - Two-machine E2E release gate, THREAT-MODEL honest framing, blast-radius audit before any public announcement
+
+### Phase 32: Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate
+
+**Goal**: The org trust root is established and a machine can enroll into the fleet with mutual-TLS authentication; the nonce wire-format fix is committed before any transport code runs
+**Depends on**: Phase 31
+**Requirements**: ENROLL-01, ENROLL-02, ENROLL-03, ENROLL-04, ENROLL-05, AGG-01, AGG-02, PUSH-01
+**Success Criteria** (what must be TRUE):
+
+  1. `beekeeper enroll` generates a distinct per-machine push keypair, connects to the aggregator, and requires typed fingerprint confirmation before trusting the org CA; `--skip-verification` does not exist as a flag
+  2. The aggregator starts only when a valid TLS certificate is present; attempting `beekeeper aggregate serve` without a TLS cert fails with a clear error and no plaintext listener opens
+  3. Three signing roles are confirmed separate (corpus-signing key, per-machine enrollment key, aggregator org key) and held in distinct config fields; tests assert zero overlap between key paths
+  4. A machine whose enrollment cert has been revoked is rejected by the aggregator on subsequent pushes
+  5. `corpus.canonicalSigningInput` includes `nonce` and `issued_at`; canonical-input stability tests pass and this breaking wire-format change is committed before any push integration test file is written
+
+**Plans**: 5/5 plans complete
+
+- [x] 32-01-PLAN.md — PUSH-01: nonce+issued_at into canonicalSigningInput, schema bump 1.0→1.1, folded IPv6 normalize fix (Wave 1)
+- [x] 32-02-PLAN.md — ENROLL-01/04: aggregator PKI core (CA bootstrap, SignCSR, fingerprint, enrolled-machines store + revoked-set), runtime-only keys (Wave 1)
+- [x] 32-03-PLAN.md — ENROLL-02/03: per-machine enrollment key + CSR, three-key zero-overlap, VerifyEnvelopeSignature, Push/Aggregate config surface (Wave 2)
+- [x] 32-04-PLAN.md — AGG-02/ENROLL-05: aggregator mutual-TLS server + TLS-required gate (no plaintext/--no-tls), enrollment endpoint, revocation 403 (Wave 2)
+- [x] 32-05-PLAN.md — AGG-01: `beekeeper aggregate` (init/serve/revoke) + `beekeeper enroll` (fingerprint pin + mandatory typed confirm, no --skip-verification) (Wave 3)
+
+### Phase 33: Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate
+
+**Goal**: A machine can push a signed confirmed-malicious envelope to the aggregator; the aggregator verifies enrollment, accumulates fleet corroboration, rate-limits per machine, and enforces `action_hint` string equality backed by a fuzz release gate
+**Depends on**: Phase 32
+**Requirements**: PUSH-02, PUSH-03, AGG-03, AGG-04, AGG-07, SDEF-02
+**Success Criteria** (what must be TRUE):
+
+  1. A push envelope has all four `signing` block fields populated (issuer, signature, issued_at, nonce); an envelope with an empty or partial `signing` block is rejected by the aggregator with no state change
+  2. `PushNewlyConfirmed` is a no-op (zero HTTP calls, zero errors) when `AggregatorURL` is empty; `beekeeper check` exit codes are unaffected by any push failure
+  3. The aggregator rejects any push whose `action_hint` is not exactly `"watch_and_block"` and mutates zero internal state; a fuzz target on the inbound push parser is green and wired as a CI release gate
+  4. Fleet corroboration (`source_count`) is accumulated by the aggregator via the pure `policy.CorroborateOutcome`; a second machine pushing the same package indicator increments `source_count` in the aggregator's fleet record
+  5. A machine exceeding the per-machine token-bucket rate limit receives a 429 response; the limit does not affect other enrolled machines
+
+**Plans**: 6/6 plans complete
+
+- [x] 33-01-PLAN.md — Machine-side push client (PushNewlyConfirmed no-op + fail-open + enrollment-key signing) [PUSH-02, PUSH-03] (wave 1)
+- [x] 33-02-PLAN.md — Inbound push parser + FuzzParsePushEnvelope CI release gate [SDEF-02] (wave 1)
+- [x] 33-03-PLAN.md — Fleet corroboration store (behavior-hash keyed, pure CorroborateOutcome) [AGG-04] (wave 1)
+- [x] 33-04-PLAN.md — Per-machine rate limiter (1/s burst 5) + golang.org/x/time dep [AGG-04, AGG-07] (wave 1)
+- [x] 33-05-PLAN.md — Aggregator ingestion handler (POST /api/v1/push: verify→freshness→replay→rate-limit→corroborate) [AGG-03, AGG-07, AGG-04, SDEF-02] (wave 2)
+- [x] 33-06-PLAN.md — Daemon hook wiring + pushed-clusters idempotence sidecar [PUSH-02, PUSH-03] (wave 2)
+
+### Phase 34: Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot
+
+**Goal**: The aggregator fans out verified `watch_and_block` signals to subscribed machines over SSE, re-signed with the org key via a bounded worker pool; a signed state-snapshot endpoint enables offline machines to catch up on reconnect
+**Depends on**: Phase 33
+**Requirements**: AGG-05, AGG-06, PUSH-04, PUSH-06
+**Success Criteria** (what must be TRUE):
+
+  1. A machine subscribing to `GET /v1/events` receives SSE events for confirmed `watch_and_block` signals and auto-reconnects using `Last-Event-ID` without missing events
+  2. Fan-out envelopes carry the aggregator org re-signature with a fresh nonce per machine; a receiver can verify the org public key on received envelopes
+  3. The fan-out worker pool is bounded at 50 concurrent goroutines; a saturated pool logs a skip-and-timeout for the delayed subscriber without blocking other subscribers or the ingest path
+  4. A machine with no configured aggregator URL falls back to the existing `SyncConditional` pull-sync path with unchanged protection semantics and requires no new code
+  5. `GET /v1/state` returns a signed state-snapshot; a machine that was offline retrieves the current org watchlist and catches up without replaying individual push events
+
+> Route-prefix note (locked during planning): the two streaming/catch-up endpoints ship at `/api/v1/events` and `/api/v1/state` (plus `/api/v1/org-key` for Gap-1 org-key distribution) — the `/v1/...` wording above is shorthand; every shipped aggregator route uses the `/api/v1/` prefix.
+
+**Plans**: 4/4 plans complete
+**Wave 1**
+
+- [x] 34-01-PLAN.md — Org-signing foundation: corpus.SignEnvelopeWithIssuer + aggregate signer + `GET /api/v1/org-key` (Gap 1) [AGG-05] (wave 1)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+
+- [x] 34-02-PLAN.md — Subscriber registry + bounded fan-out pool (50) + count-bounded replay ring + Broadcast (fresh nonce per machine, per-dispatch revocation) [AGG-05] (wave 2)
+- [x] 34-04-PLAN.md — Machine outbound SSE subscribe + org-key fetch/pin + `catalogs watch` daemon wiring + SC-4 fallback regression [PUSH-04, PUSH-06] (wave 2)
+
+**Wave 3** *(blocked on Wave 2 completion)*
+
+- [x] 34-03-PLAN.md — SSE `GET /api/v1/events` + signed `GET /api/v1/state` + FleetStore.Snapshot + handlePush broadcast trigger [AGG-05, AGG-06] (wave 3)
+
+### Phase 35: Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring
+
+**Goal**: A receiving machine verifies pushes against a durable nonce store, applies the four-step containment arm (scoped scan, Sentry IPC, overlay + watcher block, First Responder TUI card), re-derives corroboration independently, and the local overlay is consulted on all enforcement surfaces
+**Depends on**: Phase 34
+**Requirements**: PUSH-05, ACT-01, ACT-02, ACT-03, ACT-04, ACT-05, ACT-06, SDEF-01
+**Success Criteria** (what must be TRUE):
+
+  1. A received push is verified against the org signature and a durable (bbolt) nonce store that survives aggregator and machine restarts; a replayed envelope (same nonce after restart) is rejected with zero filesystem mutation or Sentry call
+  2. A verified push with `source_count >= 2` triggers a scoped Bumblebee/Pollen scan; on a local hit the actuator writes an overlay entry (allow→warn), sends `CmdWatchArm` over IPC, and arms a team First Responder quarantine card in the TUI; purge is not initiated
+  3. A verified push with `source_count == 1` arms Sentry watch-only without writing an overlay entry or blocking the watcher; the receiver derives the enforcement tier from `source_count` independently, never from the aggregator's asserted `confidence_tier`
+  4. A received envelope with any `action_hint` other than `"watch_and_block"` is rejected with zero filesystem mutation; a fuzz target on the receive-side parser is green and wired as a CI release gate
+  5. The local catalog overlay is consulted by the MCP gateway, `beekeeper scan`, and `beekeeper watch` in addition to `beekeeper check`, completing enforcement surface coverage across all four surfaces (FRB-05 carry-forward closed)
+
+**Plans**: 7/7 plans complete
+
+Wave 1 *(foundational primitives, parallel — zero shared files)*:
+
+- [x] 35-01-PLAN.md — Durable bbolt nonce store + pinned dependency [PUSH-05] (wave 1)
+- [x] 35-02-PLAN.md — Receive-side bounded parser + canonical signing/freshness guards + fuzz release gate [SDEF-01] (wave 1)
+- [x] 35-03-PLAN.md — Pure ConfidenceTierFromCount extraction (independent tier re-derivation) [ACT-05] (wave 1)
+- [x] 35-04-PLAN.md — IPC CmdWatchArm command + best-effort 3-daemon dispatch [ACT-02] (wave 1)
+- [x] 35-05-PLAN.md — Scoped scan filter on CrossReference (post-filter over full inventory) [ACT-01] (wave 1)
+- [x] 35-06-PLAN.md — Overlay wiring on gateway/scan/watch surfaces (FRB-05 carry-forward + watcher block) [ACT-06, ACT-03] (wave 1)
+
+Wave 2 *(blocked on Wave 1 completion)*:
+
+- [x] 35-07-PLAN.md — ReceiveAndActuate verify+actuate pipeline + SSE raw-bytes seam + nonce lifecycle [PUSH-05, ACT-01..05, SDEF-01] (wave 2)
+
+**UI hint**: yes
+
+### Phase 36: End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit
+
+**Goal**: A two-machine containment proof passes end-to-end in CI, `docs/THREAT-MODEL.md` is updated with honest time-to-containment framing, and a blast-radius audit confirms all five PRD §8 guards hold simultaneously — this phase is the release gate before any public announcement
+**Depends on**: Phase 35
+**Requirements**: SDEF-03, SDEF-04, SDEF-05, SDEF-06
+**Success Criteria** (what must be TRUE):
+
+  1. Machine A confirms a malicious incident, pushes to the aggregator, and Machine B receives, verifies, scans, and arms within seconds; an aggregator-restart replay-rejection test passes as part of the same CI gate
+  2. A push envelope carrying `auto_purge` or any destructive `action_hint` is rejected independently at sender, aggregator, and receiver; the compile-time guard plus both runtime string-equality checks are each verified by adversarial tests
+  3. `docs/THREAT-MODEL.md` includes a "Fleet Push Containment" section naming honest time-to-containment scope (faster containment for confirmed incidents within an opted-in fleet only; not a broader or more authoritative catalog than OSV) and the first-slice residual risks (unsigned overlay is warn-tier; overlay-entry signing deferred to hardening band)
+  4. The blast-radius audit confirms: no `auto_purge` endpoint exists in the aggregator HTTP mux; `corpus-signing.key` is not used as the enrollment key; the aggregator org key is runtime-loaded from self-protected StateDir and never committed; all five PRD §8 guards hold simultaneously at sender, aggregator, and receiver
+
+**Plans**: TBD
+
 ## Carried Candidates for the Next Milestone
 
 - Live external `beekeeper-self` hosting (separate host + signing key) + end-to-end refuse-to-run validation; independent external security review + VDP publication (from v1.0.0).
@@ -164,3 +291,8 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 | 29. Layer 3 Scoped Override + Per-Rule Severity | v1.5.0 | 2/2 | Complete | 2026-06-21 |
 | 30. Docs, Home Page & Boundary Statements | v1.5.0 | 1/1 | Complete | 2026-06-22 |
 | 31. Test, Coverage & E2E + CI Matrix (Gate 2 after) | v1.5.0 | 1/1 | Complete — **Gate 2 PASSED** (maintainer-signed v1.1.0 tag) | 2026-06-22 |
+| 32. Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | v1.6.0 | 5/5 | Complete    | 2026-07-01 |
+| 33. Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | v1.6.0 | 6/6 | Complete    | 2026-07-06 |
+| 34. Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | v1.6.0 | 4/4 | Complete    | 2026-07-07 |
+| 35. Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | v1.6.0 | 7/7 | Complete    | 2026-07-07 |
+| 36. End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit | v1.6.0 | 0/TBD | Not started | - |

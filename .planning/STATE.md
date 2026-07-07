@@ -1,16 +1,20 @@
 ---
 gsd_state_version: 1.0
-milestone: v1.5.0
-milestone_name: Install Posture
-status: shipped
-last_updated: "2026-06-23T21:30:00.000Z"
-last_activity: 2026-06-23
+milestone: v1.6.0
+milestone_name: "Corpus Flywheel / Team-Enterprise First Responder"
+current_phase: 36
+current_phase_name: End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit
+status: executing
+stopped_at: Completed 35-07-PLAN.md
+last_updated: "2026-07-07T17:14:13.003Z"
+last_activity: 2026-07-07
+last_activity_desc: Phase 35 complete, transitioned to Phase 36
 progress:
-  total_phases: 6
-  completed_phases: 6
-  total_plans: 11
-  completed_plans: 11
-  percent: 100
+  total_phases: 5
+  completed_phases: 4
+  total_plans: 22
+  completed_plans: 22
+  percent: 80
 ---
 
 # Project State
@@ -20,16 +24,26 @@ progress:
 See: .planning/PROJECT.md (updated 2026-06-22 -- v1.5.0 milestone close)
 
 **Core value:** A hijacked or off-task agent cannot successfully act on the developer's machine without Beekeeper deciding to permit it.
-**Current focus:** ✅ Milestone **v1.5.0 "Install Posture"** SHIPPED & ARCHIVED 2026-06-22 (released publicly as `v1.1.0`, maintainer-signed SSH tag on merged `main` `4e92130`; GitHub PR #19 Go core + beekeeper-web #1 docs). Retired the package-manager nudge; shipped tool-agnostic install posture (Layer 1 default posture at the hook warn + fail-soft + Layer 2 read-only `beekeeper posture` view + Layer 3 scoped audited overrides + per-rule warn→block opt-up + SENTRY-009 detection-only install observation + honest enforcement-boundary statement everywhere). All 18 reqs satisfied; audit `tech_debt` (zero blockers, `milestones/v1.5.0-MILESTONE-AUDIT.md`); both human gates cleared. Archives: `milestones/v1.5.0-{ROADMAP,REQUIREMENTS,MILESTONE-AUDIT}.md`. **NEXT: `/gsd-new-milestone`** (or resume parked v1.1.0 Pollen via `docs/release-runbook.md`). Carried-forward to a future milestone: per-ecosystem policy matrix + shim-as-first-class-surface + config mutation (PRD Layer 4); tech debt M-01/M-02 + lows (`phases/31-test-coverage-e2e-ci/31-REVIEW-DECISION.md`); v1.4.0 overlay wiring for gateway/scan/watch + PRD §6/§7; SITE-03 live Vercel deploy; CORR-F1. (v1.1.0 Pollen remains PARKED, independent.)
+**Current focus:** Phase 35 — receive-side-actuator-durable-replay-verify-source-count-re-
 
 > ⏸ **v1.1.0 "Pollen" is PARKED, not closed** — paused at the 05-05 maintainer release checkpoint. To resume the release: see `.planning/phases/05-contribution-back-milestone-close/.continue-here.md` and `docs/release-runbook.md`. The four signed-tag releases remain in the "Deferred Items" table below. Do not archive v1.1.0 until the runbook is run + 05-05 Task 3 completes.
 
 ## Current Position
 
-Phase: 31 ✅ COMPLETE & verified. ALL 6 phases (26-31) of v1.5.0 done; GATE 1 PASSED. Release-gate reviews done (security-engineer: all 8 invariants HELD → APPROVE; gsd-code-reviewer: 0 crit / 1 high / 2 med / 5 low / 2 info — the 1 HIGH H-01 FIXED, mediums/lows deferred with rationale in `31-REVIEW-DECISION.md`). **PRs OPEN: Go `home-beekeeper/beekeeper#19`, web `Bantuson/beekeeper-web#1`.** **AWAITING GATE 2 — the maintainer merges both PRs, then cuts + signs the v1.1.0 release tag (orchestrator cannot self-sign; this is the only remaining step).**
-Plan: Phase 31 done — 7 SSH-signed commits (a1b4452/44aa666/35fff2b/f87241a/96ab635/11d383b/00d9f7d).
-Status: Phase 31 ✅ COMPLETE & verified 2026-06-22 — added the install-posture test/coverage/E2E bar (zero production code changed; tests/docs/CI only): release-age exactly-24h→allow boundary + all 6 lifecycle script types fire; fetch-timeout fail-soft (warn under block mode); live-`RunCheck` block-mode for lifecycle + git-remote, WITH the `...DefaultWarnsNotBlock` attribution sibling proving the block comes from the opt-up not the rule; override `enforce --warn` record + ecosystem-scoped allow (pypi NOT exempt) + config-persistence round-trip; real-binary E2E git-remote warn-by-default / block-under-opt-up (asserts exit + audit decision + reason) + honest SENTRY-009 CI-only skip; CI `e2e` job wired into `release-gate.needs`; new `docs/posture-validation.md` coverage report naming 3 deliberate gaps; REL-01 confirmed (version is ldflags-injected; web v1.1.0 changelog exists; no roadmap item documented as shipped). Orchestrator INDEPENDENTLY re-verified: read all 7 new test bodies (genuine, behavior-asserting on the live path — not false-confidence) + re-ran build/vet/test/`-tags e2e`/coverage-floor/cross-vet (linux+darwin) all green. The one transient fail was the documented load-flaky p99 `TestBenchmarkRunCheckGate` (it ran concurrently with the coverage-profile build); confirmed passing isolated x2 + full internal/check suite clean. Phase 30 (prior) ✅ COMPLETE & verified 2026-06-22 (BOTH repos). **Go core** (this repo, commits 0b0bfcf plan / 02def02 docs): retired stale docs/nudge.md → docs/install-posture.md (3 rules + warn/fail-soft default + `beekeeper posture` view + scoped overrides allow/enforce + verbatim posture.BoundaryStatement + roadmap note), documented SENTRY-009 in THREAT-MODEL §8; build+vet+full `go test ./...` green (27 pkgs). **Web/docs** (SEPARATE repo beekeeper-web, commit a9016e5 on main): home "Hardened nudge" card → "Install posture"; ~10 docs reframed (configuration/cli-reference/getting-started/audit-log/troubleshooting/security/integration/dashboard + blog); dead source_doc paths to the DELETED cmd/beekeeper/nudge.go fixed so the accuracy gate is GREEN again (it was RED on this branch); SENTRY-001..008 → 001..009; boundary statement propagated; v1.0.0 badges → v1.1.0; new v1.1.0 changelog entry + roadmap note. Independently re-verified by orchestrator: accuracy 27/27 + EVERY source_doc resolves against ../beekeeper + unit 36/36 + pnpm build exit 0 + em-dash & phantom-`beekeeper nudge` greps clean. Reqs IPBND-02 + NMIG-03 + REL-01(prep) done. **Schema-freeze DECISION (locked 2026-06-22): KEEP the typed posture_override_* fields** (audit-only, never routed to the corpus StoreSink, frozen moat schema intact; forward-useful for a future adjudication_source: operator_override; CorpusSchemaVersion 1.0→1.1 bump is a future-milestone deliberate step — do NOT re-encode).
-Last activity: 2026-06-22 — Drove the GSD loop AUTONOMOUSLY end-to-end: Phases 30 + 31 executed/verified/committed; then per maintainer direction ran BOTH a security review (security-engineer: all 8 load-bearing invariants HELD, APPROVE) and a code review (gsd-code-reviewer: 0 crit / 1 high / 2 med / 5 low / 2 info) over the full milestone diff (5d1db0b..HEAD); FIXED the one ship-gate H-01 (reject `posture allow --once --rule` so a one-shot token cannot record a rule scope it does not enforce; + `TestPostureAllowOnceRejectsRule`; full gate re-verified green); deferred the mediums/lows with rationale in `31-REVIEW-DECISION.md`; pushed `feat/install-posture-foundation` and opened **Go PR #19** to main plus a companion **web docs PR #1** (`Bantuson/beekeeper-web`). **STOPPED at Gate 2** — the maintainer merges both PRs, then cuts + signs the v1.1.0 release tag (the one step the orchestrator cannot do). Nothing else pending. Resume doc `.planning/HANDOFF-install-posture.md` is stale on the phase pointer — STATE is authoritative.
+Phase: 36 — End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit
+Plan: Not started
+Status: Ready to execute
+Last activity: 2026-07-07 — Phase 35 complete, transitioned to Phase 36
+
+## Phase Summary (v1.6.0 — Corpus Flywheel / Team-Enterprise First Responder)
+
+| Phase | Name | Requirements | Status |
+|-------|------|--------------|--------|
+| 32 | Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | ENROLL-01..05, AGG-01, AGG-02, PUSH-01 | ✅ Complete & verified & secured 2026-07-01 (5 plans; verifier 8/8 — ENROLL-01 config→server token gap caught + closed `1ce8d02`; secure-phase 17/17 threats closed, ASVS L2) |
+| 33 | Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | PUSH-02, PUSH-03, AGG-03, AGG-04, AGG-07, SDEF-02 | Planned & verified (6 plans, 2 waves; plan-checker PASSED 0 blockers) |
+| 34 | Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | AGG-05, AGG-06, PUSH-04, PUSH-06 | ✅ Code complete 2026-07-07 (4/4 plans; 34-01 org-key endpoint + signer.SignEnvelopeWithIssuer; 34-02 subscriber registry + bounded pool + replay ring; 34-03 GET /api/v1/events SSE + signed GET /api/v1/state + push→broadcast wiring; 34-04 machine SSE client + org-key pinning + daemon wiring. Ready for /gsd-verify-work — race-detector verification of concurrent fan-out paths deferred to CI, no cgo toolchain on this dev machine) |
+| 35 | Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | PUSH-05, ACT-01..06, SDEF-01 | Not started |
+| 36 | End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit | SDEF-03..06 | Not started |
 
 ## Phase Summary (v1.5.0 — Install Posture, ships as v1.1.0)
 
@@ -92,7 +106,7 @@ Last activity: 2026-06-22 — Drove the GSD loop AUTONOMOUSLY end-to-end: Phases
 
 **Velocity (v1.0.0):**
 
-- Total plans completed: 73
+- Total plans completed: 95
 - Average duration: ~10 min/plan
 
 ## Accumulated Context
@@ -189,6 +203,45 @@ Recent decisions from Phase 07 (v1.2.0 — Sensitive-Path Runtime Enforcement):
 - [Phase ?]: Antigravity settings path: ~/.gemini/antigravity/hooks.json (primary); .agents/hooks.json documented as project-local alternative
 - [Phase ?]: Windsurf: exit-2-only deny (no stdout JSON); installer uses runtime.GOOS branch for powershell vs command key
 - [Phase ?]: Gemini hooks in settings.json top-level hooks array, not nested event map
+- [Phase ?]: 32-01: canonicalSigningInput 3-arg — nonce+issuedAt committed; SignEnvelope reordered generate-before-sign
+- [Phase ?]: 32-01: CorpusSchemaVersion 1.0→1.1; single bump for nonce fix + IPv6 normalization fix
+- [Phase ?]: 32-01: normalizeNetworkDest bracket-aware — count-colons for bare IPv6; bracket-detect for [host]:port
+- [Phase ?]: VerifyEnvelopeSignature uses hex (not base64) for signature decode matching SignEnvelope output
+- [Phase ?]: PushConfig and AggregateConfig are trusted-only config blocks; mergeUntrusted silently ignores them with stderr warning (T-32-10)
+- [Phase ?]: LoadOrCreateEnrollmentKey delegates to LoadOrCreateSigningKey with distinct path — path separation is the ENROLL-02/03 guarantee
+- [Phase ?]: buildEnrollmentTLSConfig uses InsecureSkipVerify=true only paired with VerifyPeerCertificate (T-32-17)
+- [Phase ?]: EnrollConfig takes explicit path fields; CLI resolves StateDir (ENROLL-01)
+- [Phase ?]: buildPushTLSConfig never sets InsecureSkipVerify=true -- distinct from enroll_flow.go's fingerprint-pinned pre-enrollment config (T-33-01)
+- [Phase ?]: SigningBlock.Issuer set AFTER SignEnvelope returns (not part of signed bytes); sourced from enrollment cert CommonName, never os.Hostname() (T-33-03)
+- [Phase ?]: postPushEnvelopeFn package-level var is the test seam for PushNewlyConfirmed HTTP call interception
+- [Phase 33-02]: parsePushEnvelope treats missing/empty PackageOrExtensionID as a required-field error so bare {} bodies are rejected, not just malformed JSON
+- [Phase 33-02]: FuzzParsePushEnvelope asserts no-panic only (discards both return values); value-level correctness is covered separately by TestParsePushEnvelope, mirroring internal/gateway's FuzzParseMessage/TestParseMessage split
+- [Phase ?]: O-1 fleet corroboration key locked as pkgOrExtID@version:behaviorHash (STRICTER than SC-4 literal wording) -- unrelated behaviors on same package must not corroborate
+- [Phase ?]: FleetStore.Record delegates 100% of corroboration counting to the unmodified pure policy.CorroborateOutcome; internal/policy diff stays empty
+- [Phase ?]: golang.org/x/time is the only new dependency this phase; go.etcd.io/bbolt confirmed absent (Phase 35 scope)
+- [Phase ?]: machineRateLimiter: 1 req/sec sustained, burst 5 (O-2, locked), keyed by mTLS-verified CommonName, lazily-populated map with no eviction (key space bounded by enrolled-machine set, T-33-12 accept)
+- [Phase ?]: Phase 33-05: CorpusScope zero value must be set explicitly (corpus.ScopeOrgOnly) before signing a push envelope in tests, since CorpusScope.MarshalJSON normalizes the zero value to org_only on the wire and a post-JSON-roundtrip signature verification would otherwise reconstruct a different canonical signing input
+- [Phase ?]: Phase 33-05: seenNonceSet.SeenThenAdd is a single atomic check-and-add called at the replay-check step, avoiding a TOCTOU race between concurrent requests carrying the same nonce; the fleet-corroboration store remains the only state required to stay untouched on every handlePush rejection path
+- [Phase ?]: Idempotence state lives in <StateDir>/corpus/pushed-clusters.json (flat JSON array of ClusterID strings), not a new CorpusRecord field, because CorpusSchemaVersion is frozen at 1.1 (O-8).
+- [Phase ?]: MarkClusterPushed is called unconditionally after PushNewlyConfirmed (best-effort telemetry, not at-least-once delivery) so a persistently unreachable aggregator does not cause an unbounded per-sync retry storm.
+- [Phase ?]: Phase 34-01: corpus.SignEnvelopeWithIssuer is the single canonical org-aware signer; SignEnvelope delegates to it with issuer local
+- [Phase ?]: Phase 34-01: GET /api/v1/org-key is mTLS-gated + revocation-checked (conservative default matching whoami/push posture)
+- [Phase ?]: Phase 34-01: /api/v1/org-key route prefix locked consistent with existing /api/v1/... routes (Gap 3)
+- [Phase 34]: Phase 34-02: Broadcast spawns one goroutine per snapshotted subscriber (not inside fanoutPool.dispatch) so the semaphore alone bounds concurrency and Broadcast itself is fire-and-forget
+- [Phase 34]: Phase 34-02: Ring eviction copies the retained tail into a freshly-allocated exactly-sized slice (not re-slice) so evicted entries' memory is actually released
+- [Phase ?]: Phase 34-04: the long-lived SSE goroutine is hosted by the persistent `catalogs watch` foreground daemon (holds signal.NotifyContext), not the scheduled one-shot `catalogs sync` -- confirmed correct during execution
+- [Phase ?]: Phase 34-04: lastEventID is kept in-memory only this phase (no durable sidecar); a process restart resumes live rather than replaying, per 34-RESEARCH Open Question 3
+- [Phase ?]: Phase 34-04: scanSSEEvents surfaces an event: resync frame to onEvent without special-casing it, keeping the parser transport-only (T-34-16)
+- [Phase ?]: Phase 34-03: server.subscribers field declared during Task 2 (compilation dependency) though semantically owned by Task 3 wiring; handleState uses a plain whole-body ed25519.Sign detached signature, not corpus.SignEnvelopeWithIssuer, since the state snapshot is not a PushEnvelope
+- [Phase 35]: 35-01: go.etcd.io/bbolt v1.5.0 pinned as the sole new dependency for the durable receive-side nonce replay store — go mod tidy diff matched RESEARCH.md exactly (bbolt direct require + golang.org/x/sys v0.44.0->v0.45.0 + pflag transitive bump); no unexpected transitive modules
+- [Phase 35]: 35-01: NonceStore.SeenThenAdd runs a single atomic bbolt db.Update transaction (check -> mutation-free replay return, or prune-stale-then-add), mirroring internal/aggregate/ingest_guards.go's in-memory seenNonceSet cutoff math exactly but durable across process restart (SC-1)
+- [Phase 35]: Phase 35-02: corpus.EnvelopeFresh parameterized on (maxAgeSec, clockSkewSec) so receiver (config-derived) and aggregator (fixed constants) share one canonical implementation
+- [Phase 35]: Phase 35-02: receive_parser.go declares its own package-local bound constants rather than importing aggregate's, avoiding an internal/aggregate <- internal/corpus dependency inversion
+- [Phase 35]: Phase 35-02: ParseReceivedEnvelope does not gate on ActionHint -- that check is a distinct actuator-pipeline step (plan 35-07), mirroring the aggregator's parser/handler split
+- [Phase 35-04]: CmdWatchArm is a bare IPC signal (no payload struct); linux reloads targets immediately via a non-blocking channel, darwin/windows ack uniformly (best-effort, never fatal)
+- [Phase 35]: ACT-01 scoped scan implemented as post-filter over full-inventory CrossReference loop (case-insensitive ecosystem/package match, exact version match); no new scanner subprocess mode
+- [Phase 35]: ReceiveAndActuate is hosted in cmd/beekeeper (not internal/corpus) to avoid an internal/watch->internal/corpus import cycle, wiring durable replay defense, canonical guards, pure tier-from-count, Sentry CmdWatchArm, scoped scan, and overlay writes into one fail-closed pipeline — internal/watch already imports internal/corpus; an internal/corpus function calling watch/catalog/ipc/sentry would create a cycle
+- [Phase 35]: SSESubscribe now delivers raw undecoded frame bytes to onEvent instead of a pre-decoded PushEnvelope, putting the fuzz-gated ParseReceivedEnvelope on the live receive path — closes the gap where an unbounded inline json.Unmarshal in the transport layer, not the fuzzed parser, was the actual live decode boundary
 
 ### Open Research Flags (v1.2.0)
 
@@ -209,6 +262,26 @@ Recent decisions from Phase 07 (v1.2.0 — Sensitive-Path Runtime Enforcement):
 | 260612-f80 | Detection-only first-responder + reversible quarantine (safe first slice **A+C1+B**). (A) catalog sync delta now runs a READ-ONLY installed-package cross-reference (`internal/watch/crossref.go`, relocated from `scan/` to break a scan->watch->scan import cycle); (C1) `internal/quarantine` is type-aware + reversible (editor-extension + language-package dir-move; `MoveTyped`/`packages/`) with an opt-in `auto_quarantine` knob (default DISABLED + DRY-RUN, threshold default 2 / clamp [1,3], absent->2 not floor) that auto reversible-quarantines at corroboration >= threshold (path-known) or records a pending-quarantine TUI incident (path-unknown); destructive PURGE always human-gated ([P]/[R] TUI, CLI y/N). (B) catalog->Sentry `TargetList` tightens correlation on the flagged subtree (DETECTION-ONLY, 60s reload, no kill/isolate). `internal/policy` ZERO-DIFF + pure; fail-closed on move error. Verifier 10/10; `go build`+`vet`+`test ./...`+GOOS=linux/darwin vet green; web/docs/blog reconciled (web gate green). On branch `feat/first-responder-quarantine` (NOT merged to main). DEFERRED: C2 destructive uninstall, C3 browser-ext/mcp-config quarantine. | 2026-06-12 | `25c2eae`..`2cce0de` + web `9aeb8e3` | [260612-f80-detection-only-first-responder-sync-hit-](./quick/260612-f80-detection-only-first-responder-sync-hit-/) |
 | 260615-ky4 | **FRB-05 enforcement fix — closes the v1.4.0 milestone-audit BLOCKER.** The local catalog overlay (`local-overlay.idx`, written by Phase 24 `AddLocalOverlayEntry`) was never loaded by any production enforcement path. `internal/check/handler.go:236` now calls `catalog.NewMultiIndexWithOverlay(..., filepath.Join(cacheDir,"local-overlay.idx"))` (was `NewMultiIndex`, no overlay), with a dedicated `defer` closing only `multiIdx.Overlay`. Honest escalation is **allow→warn** (overlay entries are unsigned per CTLG-07; block still requires 2+ signed sources — anti-poisoning), NOT allow→block. +RunCheck-level regression tests: `TestRunCheckLocalOverlayEscalates` (overlay match → warn; revert-verified to fail under plain `NewMultiIndex`) + `TestRunCheckNoOverlayUnchanged` (missing overlay → allow, fail-closed guard). Full suite green 27 pkgs + build + vet. **Scoped out (recorded):** gateway (`gateway.go:141`) = clean follow-up; daemon:113 left alone (no self-feedback loop); scan/watch separate flows. On branch `fix/frb-05-overlay-check-path` (off main, NOT merged). | 2026-06-15 | `fc9fd66`,`4f1756f` | [260615-ky4-wire-the-local-catalog-overlay-into-the-](./quick/260615-ky4-wire-the-local-catalog-overlay-into-the-/) |
 | 260623-w7y | **Fail-closed hook-WIRING fix.** Agent-harness hooks were installed as the BARE command `beekeeper` (`claude_code.go:16-17` + all 13 harnesses), so when `beekeeper` was off the harness's captured-at-launch PATH the hook returned exit 127 (non-blocking) → the agent ran UNPROTECTED until restart (hit LIVE on the maintainer's machine — red "command not found" spam, protection silently off). All harness installers now embed the resolved ABSOLUTE binary path (`os.Executable()` → ToSlash + double-quoted, bare-name fallback on error) via new shared `internal/hooks/command.go` (`beekeeperCmd`/`resolveBeekeeperBin`); OpenCode embeds the abspath in its spawnSync argv. Detection/idempotency/uninstall move to an ANCHORED stable-suffix matcher (`programIsBeekeeper` requires basename `beekeeper`, then `check --hook <harness>`/`audit-record`) that MIGRATES old bare-name entries in place AND cannot clobber a third-party hook (review-caught: naive `Contains` would have replaced a user's `audit-logger audit-record` — fixed + decoy/preservation tests added). `BeekeeperHookMarkers()` extended with `check --hook`/`audit-record` so self-protection still recognizes the abspath form (the literal `beekeeper check` is absent once the path splits it as `beekeeper.exe" check`); `internal/check` green. Full `build`+`vet`+`test ./...` green. Source-only — human rebuilds+reinstalls to deploy (also dodges the self-protect write-lock on the running binary). On branch `fix/hook-abspath-failclose` (off main, NOT merged). Follow-up: install.ps1 lock-safe upgrade in beekeeper-web. | 2026-06-23 | `f818e0f`..`64b2e0b` | [260623-w7y-embed-absolute-binary-path-in-agent-hook](./quick/260623-w7y-embed-absolute-binary-path-in-agent-hook/) |
+| Phase 32 P01 | 17m | 3 tasks | 6 files |
+| Phase 32 P02 | 48 | 3 tasks | 5 files |
+| Phase 32 P03 | 20m | 3 tasks | 7 files |
+| Phase 32 P04 | 25 | 2 tasks | 3 files |
+| Phase 32 P05 | 14m | 3 tasks | 6 files |
+| Phase 33 P01 | 20min | 2 tasks | 2 files |
+| Phase 33 P02 | 15min | 3 tasks | 4 files |
+| Phase 33 P03 | 8min | 2 tasks | 2 files |
+| Phase 33 P04 | 7min | 3 tasks | 4 files |
+| Phase 33 P05 | 35min | 3 tasks | 3 files |
+| Phase 33-push-client-aggregator-ingestion-corroboration-action-hint-f P06 | 35min | 3 tasks | 3 files |
+| Phase 34 P01 | 40min | 3 tasks | 8 files |
+| Phase 34 P02 | 13min | 2 tasks | 2 files |
+| Phase 34 P04 | 20min | 3 tasks | 7 files |
+| Phase 34 P03 | 80min | 3 tasks | 9 files |
+| Phase 35 P01 | 15min | 3 tasks | 4 files |
+| Phase 35 P02 | 15min | 3 tasks | 7 files |
+| Phase 35 P04 | 25min | 3 tasks | 9 files |
+| Phase 35 P05 | 12min | 2 tasks | 2 files |
+| Phase 35 P07 | 55min | 3 tasks | 6 files |
 
 ## Deferred Items
 
@@ -264,6 +337,10 @@ Items acknowledged and carried forward:
 
 ## Session Continuity
 
+Last session: 2026-07-07T15:44:19.330Z
+
+Last session: 2026-06-25 (RESUMED via /gsd-resume-work → post-v1.5.0 maintenance close-out + a SECURITY ROTATION). Processed the 2026-06-24 `HANDOFF.json` (all 10 docs/web maintenance tasks already shipped via auto-merge PRs to both repos). Maintainer direction: "prep, activate and sign release" then later "rotate now / hold v1.1.2". Actions: **(1) Git reconciled** — ff local main `9ca2f7c`→`95d8b0e`, pruned 7 merged local branches (docs/*, fix/hook-abspath-failclose, ci/branch-ruleset, feat/install-posture-foundation); consumed the stale HANDOFF.json + root `.continue-here.md` (they lived only on the deleted docs branch). **(2) v1.1.2 cut + SSH-signed** at `95d8b0e` (carries hook fail-close fix #23 `855e6bc` + ruleset #8 + docs #24-28); `git tag -v` GOOD sig; **HELD, NOT pushed** (maintainer chose hold). **(3) Local activation** — swapped the live hook binary `%LOCALAPPDATA%/beekeeper/bin/beekeeper.exe` from v1.1.1(`9ca2f7c`)→v1.1.2(`95d8b0e`) (backup `.v1.1.1.bak`); settings.json was already abspath-correct; live block test passes (exit 2, `/.ssh/` deny). The hook fix is now ACTIVE on this machine. (Self-protection BLOCKED an agent read of `%APPDATA%/beekeeper/state.json` — working as designed; the binary under LOCALAPPDATA/bin was NOT protected, swap succeeded.) **(4) Answered: the periodic `beekeeper.exe`** the maintainer saw = the catalog-sync daemon (`catalogs daemon status`: installed, current-user schtasks, hourly `catalogs sync`); benign. **(5) SECURITY FINDING + FIX (PR #29):** investigating the (safe, documented) `beekeeper-self` feed 404 surfaced that the embedded PROD verify key `e09f12f0` (selfkey.go) was the PUBLIC HALF of the committed test private key in `selfcatalog_test.go` → the self-catalog signing key was effectively public (anyone with a repo clone could forge a feed), breaking T-09-12. Latent (no feed ever published → channel only ever degraded safely; did NOT publish a theater feed). ROTATED on branch `fix/self-catalog-key-rotation` (`c49c40a`, off `95d8b0e`) → **PR #29 OPEN**: new maintainer-held prod key `18ecb3f8...` (private key generated via a keygen ceremony, stored OUTSIDE the repo at `C:/Users/Bantu/beekeeper-self-catalog-PRIVATE.key` — MUST be backed up), independent test key `5d5d0314...` (tests verify against `testSelfPubKey`, fixtures re-signed), THREAT-MODEL §6 corrected. Full `go test ./...` green (27 pkgs). Memory written: [[self-catalog-key-rotation]]. **Feed publish DEFERRED** by design — the feed is a single global resource fetched by every binary version; a new-key feed `FailClosed`-bricks all pre-rotation binaries, so ship the rotated key + migrate first. **MAINTAINER NEXT (decisions): (a) merge PR #29** (security rotation; main is protected → required CI); **(b) v1.1.2 push** — push the held tag OR supersede with v1.1.3 cut from main-after-#29-merge (which includes the hook fix `95d8b0e` + the rotation in one release); **(c)** after a release publishes, bump the `@v1.1.1`→`@vNEW` go-install doc pins in BOTH repos (release-runbook every-release checklist) + web badges/changelog; **(d)** enable GitHub immutable-releases / tag-protection; **(e)** optional `beekeeper uninstall` one-shot (product gap). Scratch ceremony tools (NOT committed): `C:/Users/Bantu/{keygen,selfsign}.exe`. No GSD phase work; v1.5.0 remains shipped/archived; v1.1.0 Pollen still PARKED.
+
 Last session: 2026-06-22 (RESUMED via /gsd-resume-work — clean between-phase handoff, no incomplete work). Loaded STATE + PROJECT + `.planning/HANDOFF-install-posture.md` + memory `install-posture-arch.md`. State: milestone v1.5.0 "Install Posture" (ships as release v1.1.0), Phases 26-29 ✅ COMPLETE + verified, **GATE 1 PASSED**, 5/6 phases done, ~34 SSH-signed commits on `feat/install-posture-foundation` (NOT pushed), git working tree clean. The PLAN-without-SUMMARY hits for 26-29 are a false positive (this milestone stores no separate `-SUMMARY.md`; phases tracked in STATE with commit hashes). No HANDOFF.json, no fresh .continue-here (the only one is the PARKED v1.1.0 Pollen `05-*` checkpoint — untouched). Schema-freeze decision locked: KEEP typed `posture_override_*` audit fields (audit-only, never hit the corpus StoreSink; frozen moat schema intact). **NEXT = Phase 30 (Docs, Home Page & Boundary Statements; IPBND-02/NMIG-03/REL-01 prep).** Step 1 of Phase 30 is to CONFIRM the web/docs repo location — per memory [[beekeeper-web-split-repo]] the marketing+docs site is a SEPARATE repo at `C:/Users/Bantu/mzansi-agentive/beekeeper-web` (accuracy gate resolves `source_doc` against sibling `../beekeeper`), so most home-page+docs edits likely live there. Then: swap the home "Agent safety" nudge bullet for install-posture framing + the npm v12 obsolescence note (no em-dashes, sentence case); bring install-posture docs current (3 rules + warn/fail-soft + `beekeeper posture` view + scoped override + opt-up-to-block); propagate `posture.BoundaryStatement`; document SENTRY-009; strip steer-to-pnpm/Bun copy; bump version to v1.1.0 + changelog with a roadmap note for deferred layers. Resolver is BROKEN for this summary-style milestone — hand-manage phases, pass explicit plan paths to any gsd-executor. Then Phase 31 (tests/coverage/E2E + CI matrix), then **Gate 2** (maintainer signs the v1.1.0 release tag). No blockers.
 
 Last session: 2026-06-12 (continued → MERGED to main + web-copy reconciliation). Merged `feat/first-responder-quarantine` into `main` via an explicit `--no-ff` integration commit (`bdcf829`, 34 files: the full A+C1+B feature + F-1..F-8 security hardening + THREAT-MODEL §12). Then ANALYSED the marketing home, docs, and blog against the shipped + hardened feature and reconciled the copy (`baad3aa`, web gate GREEN: lint + typecheck + unit 33 incl. accuracy + build + postbuild 29 + e2e 13). The one real inaccuracy: `security.mdx` claimed *any* scan hit tightens the catalog-to-Sentry targeted trace, but the F-4 fix gates it at corroboration ≥ threshold (≥2) — corrected (a single-source warn no longer tightens). Also softened "signed sources" → "sources" (TM-B-02 presence-check, not crypto) in security + configuration; added a "Move-source safety" note to `security.mdx` (symlink/junction + system-root refusal, Windows-complete restore guard, audit redaction; refs §12) + extended its `source_doc`; added the Layer-1→Layer-2 targeted-trace bridge to `two-layers.tsx` + the blog so the first-responder loop reads complete (both gated ≥2). `faq.tsx` + `dashboard-demo.tsx` were already accurate (no change). **The feature is now ON MAIN; working tree clean (only pre-existing scratch untracked).** NEXT: `/gsd-new-milestone` OR a deferred item (C2 destructive uninstall, C3 browser-ext/mcp-config quarantine, docs command-card-copy split, SITE-03 Vercel deploy).
@@ -299,8 +376,8 @@ Last session: 2026-06-09 (resumed → FINALIZED Phase 16). Restored from HANDOFF
 Last session: 2026-06-07 (resumed) — restored from HANDOFF.json (2026-06-07T11:56). v1.3.0-seed work complete & committed (e1b907b/307fbad/999fa39/95a99e6 + wip e6962e6); tree clean. Proceeding to next action: formalize v1.3.0 milestone.
 
 Last session: 2026-06-06 (resumed)
-Stopped at: Big dogfood session. (1) handoff #9 scan→pollen E2E validated. (2) #13 scan audit-bloat FIXED. (3) Wired beekeeper as a LIVE Claude Code hook (~/.claude/settings.json, merged w/ GSD; backup .pre-beekeeper-20260606.bak). (4) Found pnpm-detect flaky on Windows (42-92%). (5) Built nudge `mode=block` (detection-INDEPENDENT enforcement, offers pnpm+bun) — PROVEN blocking live npm install via the hook. (6) Fixed pkgparse compound/env bypass (was defeating nudge AND catalog block). 3 commits on main: 6691585 fix(scan), 96f0a7b fix(pkgparse), 0028392 feat(nudge). Live config: %APPDATA%/beekeeper/config.json mode=block.
-Resume file: memory/nudge-block-mode-and-bypass-fix.md + HANDOFF.json. Open: block-as-default decision; block-mode false-positive on quoted "&& npm install" (e.g. commit msgs → use git commit -F); optional /gsd-code-review, /gsd-new-milestone v1.3.0.
+Stopped at: Completed 35-07-PLAN.md
+Resume file: None
 
 ## Operator Next Steps
 
