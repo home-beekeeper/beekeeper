@@ -60,18 +60,95 @@ func TestStateSnapshotSigned(t *testing.T) {
 	if result.IssuedAt == "" {
 		t.Error("issued_at is empty")
 	}
+	if result.Nonce == "" {
+		t.Error("nonce is empty (WR-05: freshness must be committed inside the signature)")
+	}
 
 	sigBytes, err := hex.DecodeString(result.OrgSignatureHex)
 	if err != nil {
 		t.Fatalf("decode org_signature_hex: %v", err)
 	}
-	marshalled, err := json.Marshal(result.Entries)
+	// WR-05: the signature is over the canonical {entries, issued_at, nonce}
+	// bytes, so the receiver reconstructs signedStateSnapshot verbatim.
+	marshalled, err := json.Marshal(signedStateSnapshot{
+		Entries:  result.Entries,
+		IssuedAt: result.IssuedAt,
+		Nonce:    result.Nonce,
+	})
 	if err != nil {
-		t.Fatalf("re-marshal entries: %v", err)
+		t.Fatalf("re-marshal signing input: %v", err)
 	}
 	orgPub := agg.orgSigningKey.Public().(ed25519.PublicKey)
 	if !ed25519.Verify(orgPub, marshalled, sigBytes) {
-		t.Error("org_signature_hex does not verify against the org public key and marshalled entries")
+		t.Error("org_signature_hex does not verify against the org public key and canonical {entries, issued_at, nonce}")
+	}
+}
+
+// TestStateSnapshotFreshnessBoundToSignature verifies WR-05: issued_at is
+// committed INSIDE the signed bytes, so a captured signed body cannot have its
+// issued_at rewritten to look "current" without invalidating the signature, and
+// two snapshots produce distinct nonces (no fixed replayable body).
+func TestStateSnapshotFreshnessBoundToSignature(t *testing.T) {
+	tc := newTestCerts(t)
+	addr, agg := startPushAggServer(t, tc)
+
+	machineID := "state-freshness-machine"
+	_, cert := enrollTestMachine(t, addr, tc, machineID)
+	client := buildMTLSClient(t, tc.caCertPEM, &cert)
+	orgPub := agg.orgSigningKey.Public().(ed25519.PublicKey)
+
+	fetch := func() stateResponse {
+		resp, err := client.Get("https://" + addr + "/api/v1/state")
+		if err != nil {
+			t.Fatalf("GET /api/v1/state: %v", err)
+		}
+		defer resp.Body.Close()
+		var r stateResponse
+		if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+			t.Fatalf("decode state response: %v", err)
+		}
+		return r
+	}
+
+	first := fetch()
+	second := fetch()
+
+	// Distinct nonces per snapshot: no single fixed signed body to replay.
+	if first.Nonce == second.Nonce {
+		t.Error("two snapshots shared a nonce; want a fresh nonce per snapshot")
+	}
+
+	sigBytes, err := hex.DecodeString(first.OrgSignatureHex)
+	if err != nil {
+		t.Fatalf("decode signature: %v", err)
+	}
+
+	// Tampering with issued_at (the replay attack: rewrite a captured stale
+	// snapshot's timestamp to "now") must break verification, because issued_at
+	// is inside the signed bytes.
+	forged, err := json.Marshal(signedStateSnapshot{
+		Entries:  first.Entries,
+		IssuedAt: "2999-01-01T00:00:00Z", // attacker-chosen "fresh" timestamp
+		Nonce:    first.Nonce,
+	})
+	if err != nil {
+		t.Fatalf("marshal forged signing input: %v", err)
+	}
+	if ed25519.Verify(orgPub, forged, sigBytes) {
+		t.Error("a snapshot with a rewritten issued_at still verified — freshness is NOT bound to the signature")
+	}
+
+	// Sanity: the genuine issued_at DOES verify.
+	genuine, err := json.Marshal(signedStateSnapshot{
+		Entries:  first.Entries,
+		IssuedAt: first.IssuedAt,
+		Nonce:    first.Nonce,
+	})
+	if err != nil {
+		t.Fatalf("marshal genuine signing input: %v", err)
+	}
+	if !ed25519.Verify(orgPub, genuine, sigBytes) {
+		t.Error("the genuine {entries, issued_at, nonce} did not verify")
 	}
 }
 
