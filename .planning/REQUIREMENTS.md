@@ -48,7 +48,7 @@ Requirements for this milestone. Each maps to exactly one roadmap phase (32–36
 ### ACT — Receive-Side Containment Actuator
 
 - [ ] **ACT-01**: A verified `watch_and_block` push triggers a scoped Bumblebee/Pollen scan for the named package/extension version on the receiving machine.
-- [ ] **ACT-02**: On a local hit, the actuator arms a Sentry watch on the matching process tree via the IPC `CmdWatchArm` path.
+- [x] **ACT-02**: On a local hit, the actuator arms a Sentry watch on the matching process tree via the IPC `CmdWatchArm` path.
 - [ ] **ACT-03**: On a local hit, the actuator writes an unsigned local catalog overlay entry (escalating allow→warn at the check path) AND the watcher blocks the agent from pulling the flagged version — the watcher block is the enforce-tier containment (overlay-entry signing for a hard block is deferred to the hardening band).
 - [ ] **ACT-04**: On a local hit, the actuator arms a team First Responder quarantine card in the TUI (red = attacker / coral = Beekeeper); purge stays human/org-policy gated and is never fleet-pushable.
 - [x] **ACT-05**: warn(1 source) vs enforce(2+) gating is applied on the actuator path; the receiver re-derives `source_count` locally from verified evidence and never trusts the aggregator's asserted `confidence_tier`.
@@ -119,7 +119,7 @@ Final mapping (roadmapper-confirmed 2026-06-30; ROADMAP.md written). Each requir
 | PUSH-06 | Phase 34 | Complete |
 | PUSH-05 | Phase 35 | Complete |
 | ACT-01 | Phase 35 | Pending |
-| ACT-02 | Phase 35 | Pending |
+| ACT-02 | Phase 35 | Complete |
 | ACT-03 | Phase 35 | Pending |
 | ACT-04 | Phase 35 | Pending |
 | ACT-05 | Phase 35 | Complete |
