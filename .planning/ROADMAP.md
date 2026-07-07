@@ -233,7 +233,19 @@ Wave 2 *(blocked on Wave 1 completion)*:
   3. `docs/THREAT-MODEL.md` includes a "Fleet Push Containment" section naming honest time-to-containment scope (faster containment for confirmed incidents within an opted-in fleet only; not a broader or more authoritative catalog than OSV) and the first-slice residual risks (unsigned overlay is warn-tier; overlay-entry signing deferred to hardening band)
   4. The blast-radius audit confirms: no `auto_purge` endpoint exists in the aggregator HTTP mux; `corpus-signing.key` is not used as the enrollment key; the aggregator org key is runtime-loaded from self-protected StateDir and never committed; all five PRD §8 guards hold simultaneously at sender, aggregator, and receiver
 
-**Plans**: TBD
+**Plans**: 6 plans (2 waves)
+
+Wave 1 *(prerequisites + S1/S2 hardening + de-flake + threat-model doc — disjoint files, parallel)*:
+
+- [ ] 36-01-PLAN.md — Prerequisite wiring: mergePushConfig OrgSigningPublicKeyPath merge fix + FetchAndPinOrgKey wired into maybeStartSSESubscribe [SDEF-04]
+- [ ] 36-02-PLAN.md — S1 enrollment identity: per-CN allowlist + `aggregate allow` + AddIfAbsentOrRevoked (closes Sybil + identity-takeover) [SDEF-04, SDEF-06]
+- [ ] 36-03-PLAN.md — S2 rate-limit-before-verify reorder + AllowAt de-flake seam + watch-test timeout widen [SDEF-04, SDEF-06]
+- [ ] 36-06-PLAN.md — THREAT-MODEL §15 Fleet Push Containment + §1 rows + §11 v1.5.0 refresh [SDEF-05]
+
+Wave 2 *(blocked on Wave 1)*:
+
+- [ ] 36-04-PLAN.md — Two-machine E2E containment proof + aggregator-restart replay-rejection + e2e-fleet CI release gate [SDEF-04]
+- [ ] 36-05-PLAN.md — SDEF-03 auto_purge triple-check + SDEF-06 blast-radius standing gates (mux/import/key + fail-closed) [SDEF-03, SDEF-06]
 
 ## Carried Candidates for the Next Milestone
 
