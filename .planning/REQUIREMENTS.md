@@ -51,7 +51,7 @@ Requirements for this milestone. Each maps to exactly one roadmap phase (32–36
 - [ ] **ACT-02**: On a local hit, the actuator arms a Sentry watch on the matching process tree via the IPC `CmdWatchArm` path.
 - [ ] **ACT-03**: On a local hit, the actuator writes an unsigned local catalog overlay entry (escalating allow→warn at the check path) AND the watcher blocks the agent from pulling the flagged version — the watcher block is the enforce-tier containment (overlay-entry signing for a hard block is deferred to the hardening band).
 - [ ] **ACT-04**: On a local hit, the actuator arms a team First Responder quarantine card in the TUI (red = attacker / coral = Beekeeper); purge stays human/org-policy gated and is never fleet-pushable.
-- [ ] **ACT-05**: warn(1 source) vs enforce(2+) gating is applied on the actuator path; the receiver re-derives `source_count` locally from verified evidence and never trusts the aggregator's asserted `confidence_tier`.
+- [x] **ACT-05**: warn(1 source) vs enforce(2+) gating is applied on the actuator path; the receiver re-derives `source_count` locally from verified evidence and never trusts the aggregator's asserted `confidence_tier`.
 - [ ] **ACT-06**: The local overlay is consulted on the MCP gateway, scan, and watch surfaces (the FRB-05 carry-forward), not only the `beekeeper check` hot path.
 
 ### SDEF — Self-Defense & First-Slice Launch Gate
@@ -122,7 +122,7 @@ Final mapping (roadmapper-confirmed 2026-06-30; ROADMAP.md written). Each requir
 | ACT-02 | Phase 35 | Pending |
 | ACT-03 | Phase 35 | Pending |
 | ACT-04 | Phase 35 | Pending |
-| ACT-05 | Phase 35 | Pending |
+| ACT-05 | Phase 35 | Complete |
 | ACT-06 | Phase 35 | Pending |
 | SDEF-01 | Phase 35 | Complete |
 | SDEF-03 | Phase 36 | Pending |
