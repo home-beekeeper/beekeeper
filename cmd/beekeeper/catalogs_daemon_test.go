@@ -888,7 +888,7 @@ func TestMaybeStartSSESubscribe(t *testing.T) {
 		var gotCfg corpus.PushClientConfig
 		invoked := make(chan struct{})
 
-		sseSubscribeFn = func(ctx context.Context, cfg corpus.PushClientConfig, onEvent func(corpus.PushEnvelope, string)) {
+		sseSubscribeFn = func(ctx context.Context, cfg corpus.PushClientConfig, onEvent func([]byte, string)) {
 			mu.Lock()
 			called = true
 			gotCfg = cfg
@@ -936,7 +936,7 @@ func TestMaybeStartSSESubscribe(t *testing.T) {
 
 	t.Run("nil Push does not invoke the stub", func(t *testing.T) {
 		var called bool
-		sseSubscribeFn = func(context.Context, corpus.PushClientConfig, func(corpus.PushEnvelope, string)) { called = true }
+		sseSubscribeFn = func(context.Context, corpus.PushClientConfig, func([]byte, string)) { called = true }
 
 		got := maybeStartSSESubscribe(context.Background(), config.Config{Push: nil})
 		if got {
@@ -951,7 +951,7 @@ func TestMaybeStartSSESubscribe(t *testing.T) {
 
 	t.Run("empty AggregatorURL does not invoke the stub", func(t *testing.T) {
 		var called bool
-		sseSubscribeFn = func(context.Context, corpus.PushClientConfig, func(corpus.PushEnvelope, string)) { called = true }
+		sseSubscribeFn = func(context.Context, corpus.PushClientConfig, func([]byte, string)) { called = true }
 
 		got := maybeStartSSESubscribe(context.Background(), config.Config{Push: &config.PushConfig{AggregatorURL: ""}})
 		if got {

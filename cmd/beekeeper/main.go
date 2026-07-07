@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,10 +117,18 @@ var sseSubscribeFn = corpus.SSESubscribe
 // performs no outbound network I/O of its own beyond resolving path
 // defaults; SSESubscribe/sseSubscribeFn owns the actual connection.
 //
-// The onEvent closure passed to sseSubscribeFn is Phase 34's transport-only
-// contract (T-34-16): it logs the received event id best-effort and performs
-// NO verification or actuation. Phase 35 replaces this closure with real
-// verify+actuate logic.
+// The onEvent closure passed to sseSubscribeFn replaces the Phase 34
+// transport-only stub (T-34-16): it calls ReceiveAndActuate, the real
+// fail-closed verify+actuate pipeline (Phase 35). The durable replay-defense
+// nonce store (plan 35-01) is opened ONCE here, for this daemon's full
+// Ctrl+C-bounded lifetime, and closed on ctx.Done — never open/close
+// per-envelope (35-RESEARCH.md Pitfall 3). If the nonce store cannot be
+// opened, or the pinned org public key cannot be loaded, the failure is
+// logged and the SSE stream still starts, but ReceiveAndActuate's own
+// fail-closed guards (VerifyEnvelopeSignature returns false when the key is
+// empty; the explicit NonceStore==nil check) make every received envelope
+// reject rather than silently skip verification — this stays fail-closed
+// without crashing the watch loop.
 func maybeStartSSESubscribe(ctx context.Context, cfg config.Config) bool {
 	if cfg.Push == nil || cfg.Push.AggregatorURL == "" {
 		return false
@@ -158,10 +167,64 @@ func maybeStartSSESubscribe(ctx context.Context, cfg config.Config) bool {
 		pushCfg.OrgSigningPublicKeyPath = cfg.Push.OrgSigningPublicKeyPath
 	}
 
-	go sseSubscribeFn(ctx, pushCfg, func(env corpus.PushEnvelope, id string) {
-		// Phase 34: log-only transport seam. Phase 35 verifies (against the
-		// pinned org key) and actuates; this phase performs neither (T-34-16).
-		fmt.Fprintf(os.Stderr, "beekeeper: catalogs watch: sse: received event id=%s\n", id)
+	// Open the durable nonce store ONCE for this daemon's lifetime and close
+	// it on ctx.Done. A failure here is logged and non-fatal: ReceiveAndActuate
+	// checks NonceStore == nil and rejects every envelope rather than skip
+	// the replay check (fail-closed).
+	var nonceStore *corpus.NonceStore
+	if store, nsErr := corpus.Open(filepath.Join(corpusDir, "replay-nonces.db")); nsErr != nil {
+		fmt.Fprintf(os.Stderr, "beekeeper: catalogs watch: sse subscribe: open nonce store: %v\n", nsErr)
+	} else {
+		nonceStore = store
+		go func() {
+			<-ctx.Done()
+			_ = nonceStore.Close()
+		}()
+	}
+
+	// Load the pinned org public key (raw 32 bytes, written by Phase 34's
+	// FetchAndPinOrgKey). A missing/malformed key is logged and non-fatal:
+	// corpus.VerifyEnvelopeSignature fails closed (returns false) whenever
+	// len(pubKey) == 0, so every envelope rejects at the signature-verify
+	// step rather than skip verification.
+	var orgPubKey ed25519.PublicKey
+	if keyBytes, keyErr := os.ReadFile(pushCfg.OrgSigningPublicKeyPath); keyErr != nil {
+		fmt.Fprintf(os.Stderr, "beekeeper: catalogs watch: sse subscribe: read pinned org key: %v\n", keyErr)
+	} else if len(keyBytes) != ed25519.PublicKeySize {
+		fmt.Fprintf(os.Stderr, "beekeeper: catalogs watch: sse subscribe: pinned org key at %q is %d bytes, want %d\n",
+			pushCfg.OrgSigningPublicKeyPath, len(keyBytes), ed25519.PublicKeySize)
+	} else {
+		orgPubKey = ed25519.PublicKey(keyBytes)
+	}
+
+	// Resolve the same StateDir-relative paths the rest of the CLI uses.
+	// Failures are logged and non-fatal (empty path) — CrossReference and the
+	// audit writer both degrade gracefully on an empty/unresolvable path.
+	catalogDir, catErr := platform.CatalogDir()
+	if catErr != nil {
+		fmt.Fprintf(os.Stderr, "beekeeper: catalogs watch: sse subscribe: resolve catalog directory: %v\n", catErr)
+	}
+	auditDir, auditErr := platform.AuditDir()
+	auditPath := ""
+	if auditErr != nil {
+		fmt.Fprintf(os.Stderr, "beekeeper: catalogs watch: sse subscribe: resolve audit directory: %v\n", auditErr)
+	} else {
+		auditPath = filepath.Join(auditDir, "beekeeper.ndjson")
+	}
+
+	deps := ActuatorDeps{
+		OrgPubKey:         orgPubKey,
+		NonceStore:        nonceStore,
+		MaxEnvelopeAgeSec: cfg.MaxEnvelopeAgeSec(),
+		CatalogDir:        catalogDir,
+		QuarantineDir:     filepath.Join(stateDir, "quarantine"),
+		AuditPath:         auditPath,
+		TargetsPath:       filepath.Join(stateDir, "sentry-targets.json"),
+		SockPath:          filepath.Join(stateDir, "sentry.sock"),
+	}
+
+	go sseSubscribeFn(ctx, pushCfg, func(data []byte, id string) {
+		ReceiveAndActuate(ctx, data, id, deps)
 	})
 	return true
 }
