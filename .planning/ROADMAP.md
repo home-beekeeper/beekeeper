@@ -204,7 +204,19 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
   4. A received envelope with any `action_hint` other than `"watch_and_block"` is rejected with zero filesystem mutation; a fuzz target on the receive-side parser is green and wired as a CI release gate
   5. The local catalog overlay is consulted by the MCP gateway, `beekeeper scan`, and `beekeeper watch` in addition to `beekeeper check`, completing enforcement surface coverage across all four surfaces (FRB-05 carry-forward closed)
 
-**Plans**: TBD
+**Plans**: 7 plans (2 waves)
+
+Wave 1 *(foundational primitives, parallel — zero shared files)*:
+- [ ] 35-01-PLAN.md — Durable bbolt nonce store + pinned dependency [PUSH-05] (wave 1)
+- [ ] 35-02-PLAN.md — Receive-side bounded parser + canonical signing/freshness guards + fuzz release gate [SDEF-01] (wave 1)
+- [ ] 35-03-PLAN.md — Pure ConfidenceTierFromCount extraction (independent tier re-derivation) [ACT-05] (wave 1)
+- [ ] 35-04-PLAN.md — IPC CmdWatchArm command + best-effort 3-daemon dispatch [ACT-02] (wave 1)
+- [ ] 35-05-PLAN.md — Scoped scan filter on CrossReference (post-filter over full inventory) [ACT-01] (wave 1)
+- [ ] 35-06-PLAN.md — Overlay wiring on gateway/scan/watch surfaces (FRB-05 carry-forward + watcher block) [ACT-06, ACT-03] (wave 1)
+
+Wave 2 *(blocked on Wave 1 completion)*:
+- [ ] 35-07-PLAN.md — ReceiveAndActuate verify+actuate pipeline + SSE raw-bytes seam + nonce lifecycle [PUSH-05, ACT-01..05, SDEF-01] (wave 2)
+
 **UI hint**: yes
 
 ### Phase 36: End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit
