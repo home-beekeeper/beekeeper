@@ -49,6 +49,14 @@ type daemonState struct {
 	startedAt       time.Time
 	tier            DegradationTier
 	eventsProcessed uint64
+	// reloadTargets is a buffered (capacity 1) signal channel used by
+	// CmdWatchArm to trigger an immediate out-of-band reload of
+	// sentry-targets.json in correlationEngineLoop, instead of waiting for
+	// the periodic targetsTicker. A non-blocking send is used so a reload
+	// already pending (buffer full) is a silent no-op — never blocks the
+	// IPC handler. DETECTION-ONLY: this only tightens correlation
+	// thresholds; it never triggers a destructive action.
+	reloadTargets chan struct{}
 }
 
 // RunDaemon is the Sentry daemon entry point invoked by "beekeeper sentry".
@@ -72,8 +80,9 @@ func RunDaemon(ctx context.Context, cfg *config.Config, auditPath string) error 
 			"SENTRY-004": true,
 			"SENTRY-005": true,
 		},
-		startedAt: time.Now().UTC(),
-		tier:      tier,
+		startedAt:     time.Now().UTC(),
+		tier:          tier,
+		reloadTargets: make(chan struct{}, 1),
 	}
 
 	// 3. Load eBPF objects if the tier allows it.
@@ -298,6 +307,18 @@ func handleIPCConn(conn net.Conn, state *daemonState, stateDir string) {
 		state.mu.Unlock()
 		resp = ipc.IPCResponse{Kind: "ok"}
 
+	case ipc.CmdWatchArm:
+		// ACT-02: bare "reload sentry-targets.json now" signal. Non-blocking
+		// send — if a reload is already pending (buffer full) this is a
+		// silent no-op. Always ok: best-effort/non-fatal, Sentry is
+		// detection-only and must never fail the actuator's containment
+		// path (T-35-41/T-35-42).
+		select {
+		case state.reloadTargets <- struct{}{}:
+		default:
+		}
+		resp = ipc.IPCResponse{Kind: "ok"}
+
 	default:
 		resp = ipc.IPCResponse{Error: "unknown command"}
 	}
@@ -364,6 +385,14 @@ func correlationEngineLoop(
 			// Reload targets periodically so a first-responder run tightens
 			// thresholds without a daemon restart (best-effort; error is ignored
 			// so a missing/malformed file never stops the engine loop).
+			if tl, err := sentry.LoadTargets(targetsPath); err == nil {
+				targets = tl
+			}
+		case <-state.reloadTargets:
+			// ACT-02: CmdWatchArm-triggered immediate reload, so a fleet-push-armed
+			// target tightens correlation without waiting up to 60s for
+			// targetsTicker. Same best-effort semantics as the ticker case: a
+			// corrupt/missing file is ignored and the prior target list is kept.
 			if tl, err := sentry.LoadTargets(targetsPath); err == nil {
 				targets = tl
 			}
