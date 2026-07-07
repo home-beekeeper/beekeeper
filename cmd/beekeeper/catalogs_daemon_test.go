@@ -812,6 +812,67 @@ func TestOfferCatalogSyncDaemonPrintsInstructions(t *testing.T) {
 	}
 }
 
+// TestOfflineFallbackSyncConditionalUnaffectedByPushConfig (Phase 34,
+// PUSH-06 / SC-4): SC-4 says the offline pull-sync fallback
+// (catalog.SyncConditional inside runCatalogsSync) requires NO new gating
+// code when a push aggregator is absent — this test is a REGRESSION LOCK
+// proving that claim, not new behavior. No existing test in this file
+// asserted it explicitly (each pre-existing test either leaves cfg.Push
+// implicitly nil as a side effect or targets an unrelated branch), so this
+// is a new, dedicated regression test rather than an extension of one.
+//
+// With cfg.Push == nil (no "push" key at all in the fixture config.json —
+// config.Config.Push stays a nil *PushConfig), runCatalogsSync must still
+// reach catalog.SyncConditional unconditionally, exactly as it does when
+// Push IS configured. A fast (50ms) context deadline forces the HTTP fetch
+// to fail quickly and deterministically offline (mirrors
+// TestRunCatalogsSyncCorpusPathOutsideBoundary's established pattern) — what
+// matters here is that the code REACHED and ATTEMPTED the sync (proven by
+// both the wrapped "catalog sync failed" error AND the persisted
+// LastAttempt freshness field advancing in state.json), not whether the
+// fetch itself succeeded.
+//
+// If a future change ever guards the SyncConditional call behind
+// `cfg.Push != nil` (or any other push-related gate), this test fails —
+// that is precisely the regression it exists to catch. This task adds NO
+// production code: catalogs_daemon.go and internal/catalog/ are untouched.
+func TestOfflineFallbackSyncConditionalUnaffectedByPushConfig(t *testing.T) {
+	_, stateDir, _, _ := setupSyncHome(t, `{"corpus":{"enabled":false}}`)
+
+	// Precondition: confirm cfg.Push is actually nil for this fixture, so a
+	// passing assertion below genuinely exercises the "no push configured"
+	// path rather than accidentally proving something else.
+	cfg, err := resolveConfig(newTestCmd(t))
+	if err != nil {
+		t.Fatalf("resolveConfig: %v", err)
+	}
+	if cfg.Push != nil {
+		t.Fatalf("precondition failed: cfg.Push = %+v, want nil (no push block in the fixture config)", cfg.Push)
+	}
+
+	cmd := newFastTestCmd(t)
+	syncErr := runCatalogsSync(cmd, true /*force*/)
+
+	// SyncConditional MUST have been attempted (and, with a 50ms deadline,
+	// must have failed) — proving the call was reached unconditionally.
+	if syncErr == nil || !strings.Contains(syncErr.Error(), "catalog sync failed") {
+		t.Fatalf("runCatalogsSync error = %v, want a wrapped %q error proving SyncConditional was reached with cfg.Push == nil",
+			syncErr, "catalog sync failed")
+	}
+
+	// Second, state-based proof: the freshness field SyncConditional's caller
+	// records (LastAttempt) must have advanced.
+	stateFile := filepath.Join(stateDir, "state.json")
+	st, loadErr := catalog.LoadState(stateFile)
+	if loadErr != nil {
+		t.Fatalf("LoadState: %v", loadErr)
+	}
+	ss := st.Sources[catalogSyncSourceName]
+	if ss.LastAttempt.IsZero() {
+		t.Error("state.json Sources[bumblebee].LastAttempt is zero, want it advanced — SyncConditional was not reached")
+	}
+}
+
 // TestMaybeStartSSESubscribe (Phase 34, PUSH-04 wiring): with sseSubscribeFn
 // overridden to a capturing stub, maybeStartSSESubscribe must start the
 // goroutine (returning true) only when cfg.Push is configured with a
