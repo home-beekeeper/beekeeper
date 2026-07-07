@@ -42,7 +42,7 @@ Requirements for this milestone. Each maps to exactly one roadmap phase (32–36
 - [x] **PUSH-02**: The push-envelope `signing` block (issuer / signature / issued_at / nonce) is populated on emit for the first time.
 - [x] **PUSH-03**: A machine pushes a newly-confirmed adjudication to the configured aggregator over TLS; `PushNewlyConfirmed` is a no-op when no aggregator is configured.
 - [x] **PUSH-04**: A receiving machine subscribes to the aggregator via an outbound long-lived SSE stream (NAT-transparent; resumes via `Last-Event-ID`).
-- [ ] **PUSH-05**: Every received push is verified (org signature + `issued_at` freshness) and checked against a durable (bbolt) nonce store that survives aggregator/machine restart, rejecting replays.
+- [x] **PUSH-05**: Every received push is verified (org signature + `issued_at` freshness) and checked against a durable (bbolt) nonce store that survives aggregator/machine restart, rejecting replays.
 - [x] **PUSH-06**: With no push channel available, the machine falls back to the existing pull-sync path (`SyncConditional` + local overlay) with unchanged protection.
 
 ### ACT — Receive-Side Containment Actuator
@@ -117,7 +117,7 @@ Final mapping (roadmapper-confirmed 2026-06-30; ROADMAP.md written). Each requir
 | AGG-06 | Phase 34 | Complete |
 | PUSH-04 | Phase 34 | Complete |
 | PUSH-06 | Phase 34 | Complete |
-| PUSH-05 | Phase 35 | Pending |
+| PUSH-05 | Phase 35 | Complete |
 | ACT-01 | Phase 35 | Pending |
 | ACT-02 | Phase 35 | Pending |
 | ACT-03 | Phase 35 | Pending |
