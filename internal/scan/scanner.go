@@ -365,7 +365,25 @@ func evaluateExtension(
 			Ctx:      netCtx,
 		}
 	}
-	multiIdx := catalog.NewMultiIndex(bbIdx, osvAdapter, socketAdapter)
+	// The overlay is a fourth optional source (local-overlay; nil when absent →
+	// fail-closed-safe, no overlay match = no escalation). NewMultiIndexWithOverlay
+	// silently leaves Overlay=nil when overlayPath is empty or the file cannot be
+	// opened, so a first-run machine with no local-overlay.idx proceeds exactly as
+	// before — no error, no fail-open, no behavior change (FRB-05 fail-closed guard).
+	var overlayPath string
+	if cfg.CacheDir != "" {
+		overlayPath = filepath.Join(cfg.CacheDir, "local-overlay.idx")
+	}
+	multiIdx := catalog.NewMultiIndexWithOverlay(bbIdx, osvAdapter, socketAdapter, overlayPath)
+	// Close ONLY the overlay index in a dedicated defer (scoped to this call —
+	// evaluateExtension runs once per extension). bbIdx is a caller-owned handle
+	// opened once in RunScan and closed there; calling multiIdx.Close() here
+	// would double-close it — DO NOT do that.
+	defer func() {
+		if multiIdx.Overlay != nil {
+			_ = multiIdx.Overlay.Close()
+		}
+	}()
 
 	// Load policy overlay files and derive corroboration thresholds (INT-WARN-1).
 	// Missing/unreadable policies dir = no overlay (non-fatal for scan).
@@ -402,7 +420,14 @@ func evaluateExtension(
 		TimestampMissing: missing,
 	}, policy.DefaultReleaseAgeConfig())
 
-	hit := !catalogDecision.Allow || !ageDecision.Allow
+	// hit is true if the age evaluation blocks, OR the catalog decision found
+	// ANY match at all (including "warn"-tier, e.g. a single-source, unsigned
+	// local-overlay entry — CatalogSignature=="" per CTLG-07). Without this,
+	// evaluateExtension would silently collapse a warn-tier finding (like the
+	// FRB-05/ACT-06 overlay escalation this scan surface must now report) back
+	// into a generic "allow" finding, defeating the purpose of consulting the
+	// overlay here at all.
+	hit := catalogDecision.Level != "allow" || !ageDecision.Allow
 	effectiveDecision := catalogDecision
 	if !ageDecision.Allow && catalogDecision.Allow {
 		effectiveDecision = ageDecision
