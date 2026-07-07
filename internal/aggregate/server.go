@@ -231,11 +231,7 @@ func Start(ctx context.Context, cfg Config) error {
 	// bounded ring (or a machine that was offline entirely).
 	mux.HandleFunc("GET /api/v1/state", requireClientCert(s.handleState))
 
-	srv := &http.Server{
-		Addr:      cfg.effectiveListenAddr(),
-		Handler:   mux,
-		TLSConfig: tlsCfg,
-	}
+	srv := newAggregatorHTTPServer(cfg.effectiveListenAddr(), mux, tlsCfg)
 
 	// WR-02: observe out-of-process revocations. The `beekeeper aggregate
 	// revoke` CLI writes the enrolled-machines file from a SEPARATE process; the
@@ -273,6 +269,31 @@ func Start(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("aggregate: serve: %w", err)
 	}
 	return nil
+}
+
+// newAggregatorHTTPServer builds the aggregator's *http.Server with the
+// slowloris/connection-exhaustion guards (WR-04). Extracted from Start so the
+// timeout policy is unit-testable without binding a port.
+//
+// WR-04: ReadHeaderTimeout bounds how long a client may take to send request
+// headers — the aggregator holds many long-lived SSE connections, so
+// connection/goroutine slots are the scarce resource an attacker targets by
+// dribbling headers on many half-open connections. IdleTimeout reclaims idle
+// keep-alive sockets between requests.
+//
+// ReadTimeout and WriteTimeout are deliberately LEFT ZERO (unbounded): the SSE
+// fan-out response (GET /api/v1/events) is an intentionally-unbounded stream,
+// and a whole-request ReadTimeout/WriteTimeout would kill it. ReadHeaderTimeout
+// bounds only the header phase, which every route completes quickly; IdleTimeout
+// does not apply while an SSE response is actively streaming.
+func newAggregatorHTTPServer(addr string, handler http.Handler, tlsCfg *tls.Config) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		TLSConfig:         tlsCfg,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 }
 
 // requireClientCert is middleware that enforces a verified TLS client certificate

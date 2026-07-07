@@ -583,3 +583,24 @@ func TestRevokedMachineRejected(t *testing.T) {
 		t.Errorf("revoked machine 403 body %q must contain 'machine revoked'", string(body))
 	}
 }
+
+// TestAggregatorHTTPServerTimeouts verifies WR-04: the aggregator server sets a
+// bounded ReadHeaderTimeout (slowloris guard) and IdleTimeout, but leaves
+// ReadTimeout and WriteTimeout zero so the intentionally-unbounded SSE fan-out
+// stream is never killed by a whole-request/response deadline.
+func TestAggregatorHTTPServerTimeouts(t *testing.T) {
+	srv := newAggregatorHTTPServer("127.0.0.1:0", http.NewServeMux(), &tls.Config{})
+
+	if srv.ReadHeaderTimeout <= 0 {
+		t.Error("ReadHeaderTimeout must be set (>0) to bound slowloris header dribbling")
+	}
+	if srv.IdleTimeout <= 0 {
+		t.Error("IdleTimeout must be set (>0) to reclaim idle keep-alive connections")
+	}
+	if srv.ReadTimeout != 0 {
+		t.Errorf("ReadTimeout must be 0 (unbounded) so SSE streaming is not killed; got %v", srv.ReadTimeout)
+	}
+	if srv.WriteTimeout != 0 {
+		t.Errorf("WriteTimeout must be 0 (unbounded) so SSE streaming is not killed; got %v", srv.WriteTimeout)
+	}
+}
