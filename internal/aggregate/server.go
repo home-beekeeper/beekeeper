@@ -39,6 +39,13 @@ type server struct {
 	// handleOrgKey so enrolled machines can learn the key they will later
 	// verify against.
 	orgSigningKey ed25519.PrivateKey
+
+	// subscribers is the SSE fan-out subscriber registry (AGG-05/AGG-06),
+	// constructed in Start() once orgSigningKey and store are loaded. Test
+	// harnesses that don't exercise streaming/broadcast may leave this nil;
+	// handleEvents/handleState/handlePush's broadcast trigger are the only
+	// callers and are only reachable via routes those harnesses register.
+	subscribers *subscriberRegistry
 }
 
 // loadTLSConfig reads the serving cert, key, and CA cert from the paths in cfg
