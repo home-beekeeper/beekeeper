@@ -2,13 +2,13 @@
 gsd_state_version: 1.0
 milestone: v1.6.0
 milestone_name: "Corpus Flywheel / Team-Enterprise First Responder"
-current_phase: 35
-current_phase_name: receive-side-actuator-durable-replay-verify-source-count-re-
+current_phase: 36
+current_phase_name: End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit
 status: executing
 stopped_at: Completed 35-07-PLAN.md
-last_updated: "2026-07-07T15:44:19.407Z"
+last_updated: "2026-07-07T17:14:13.003Z"
 last_activity: 2026-07-07
-last_activity_desc: Phase 35 execution started
+last_activity_desc: Phase 35 complete, transitioned to Phase 36
 progress:
   total_phases: 5
   completed_phases: 4
@@ -30,10 +30,10 @@ See: .planning/PROJECT.md (updated 2026-06-22 -- v1.5.0 milestone close)
 
 ## Current Position
 
-Phase: 35 (receive-side-actuator-durable-replay-verify-source-count-re-) — EXECUTING
-Plan: 7 of 7
+Phase: 36 — End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit
+Plan: Not started
 Status: Ready to execute
-Last activity: 2026-07-07 — Phase 35 execution started
+Last activity: 2026-07-07 — Phase 35 complete, transitioned to Phase 36
 
 ## Phase Summary (v1.6.0 — Corpus Flywheel / Team-Enterprise First Responder)
 
@@ -106,7 +106,7 @@ Last activity: 2026-07-07 — Phase 35 execution started
 
 **Velocity (v1.0.0):**
 
-- Total plans completed: 88
+- Total plans completed: 95
 - Average duration: ~10 min/plan
 
 ## Accumulated Context
