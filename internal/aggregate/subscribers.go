@@ -154,12 +154,29 @@ func newSubscriberRegistry(orgPriv ed25519.PrivateKey, issuer string, isRevoked 
 // CommonName, and returns the instance. Mirrors machineRateLimiter's
 // lazy-create-under-lock idiom (ratelimit.go).
 //
+// WR-01 (same-CN reconnect): if a subscriber already exists for machineID
+// (e.g. a reconnect races ahead of the old connection's TCP teardown, or two
+// agent processes share a CommonName), its done channel is closed FIRST so the
+// stale connection is promptly superseded — its handler loop selects on done
+// and exits, and Broadcast stops delivering to it. The NEW subscriber then
+// takes the map slot and is returned live. This prevents the pre-fix bug where
+// the old connection's later Deregister would tear down the NEW connection's
+// channel.
+//
 // The caller (handleEvents) MUST Deregister the EXACT returned instance on
-// exit — Deregister is per-instance so a stale connection's teardown never
-// evicts a newer one for the same CommonName (see WR-01 / Deregister).
+// exit — Deregister is per-instance so a superseded connection's teardown
+// never evicts a newer one for the same CommonName (see Deregister).
 func (r *subscriberRegistry) Register(machineID string) *subscriber {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	// Supersede any existing connection for the same CommonName: signal its
+	// teardown by closing done (never ch — CR-01) so the old handler exits and
+	// the old subscriber stops receiving fan-out immediately.
+	if prev, ok := r.subs[machineID]; ok {
+		close(prev.done)
+		delete(r.subs, machineID)
+	}
 
 	sub := &subscriber{
 		id:   machineID,

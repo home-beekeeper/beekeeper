@@ -82,6 +82,57 @@ func TestSubscriberRegistryDeregisterUnknownMachineIsNoOp(t *testing.T) {
 	}
 }
 
+// TestSubscriberRegistrySameCNReconnectSupersedesWithoutDroppingNew verifies
+// WR-01: a second Register for the same CommonName tears down the OLD
+// subscriber (its done is closed) but leaves the NEW one live, and the old
+// connection's later Deregister must NOT evict the new one. A broadcast after
+// the reconnect must reach the new subscriber.
+func TestSubscriberRegistrySameCNReconnectSupersedesWithoutDroppingNew(t *testing.T) {
+	_, orgPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	r := newSubscriberRegistry(orgPriv, orgSignerIssuer, neverRevoked)
+
+	old := r.Register("cn")
+	fresh := r.Register("cn") // reconnect: supersedes old
+
+	// The old subscriber must have been torn down (done closed).
+	select {
+	case <-old.done:
+	default:
+		t.Error("old subscriber's done was not closed on same-CN reconnect")
+	}
+	// The new subscriber must still be live (done open).
+	select {
+	case <-fresh.done:
+		t.Fatal("new subscriber was torn down by the reconnect")
+	default:
+	}
+
+	// The old connection's teardown (defer Deregister) must be a no-op for the
+	// new subscriber: it must remain the current registered instance.
+	r.Deregister(old)
+	r.mu.Lock()
+	cur, present := r.subs["cn"]
+	r.mu.Unlock()
+	if !present || cur != fresh {
+		t.Fatal("old connection's Deregister evicted the new subscriber")
+	}
+
+	// A broadcast after the reconnect must reach the new subscriber.
+	outcome := policy.CorroborationOutcome{SourceCount: 2, ConfidenceTier: "enforce"}
+	r.Broadcast(testFanoutEnvelope(), outcome)
+	recvFanoutEventWithin(t, fresh.ch, 2*time.Second, "reconnected-cn")
+
+	// And the new subscriber must NOT have been superseded/torn down.
+	select {
+	case <-fresh.done:
+		t.Error("new subscriber's done was closed unexpectedly after reconnect")
+	default:
+	}
+}
+
 // --- ring buffer: bounded eviction + ReplayFrom ---
 
 func TestFanoutRingEvictsOldestBeyondCapacity(t *testing.T) {
