@@ -11,7 +11,7 @@ import (
 //
 // Fail-closed: returns false immediately on ANY error:
 //   - env.Signing == nil (no signing block present)
-//   - len(pubKey) == 0 (no trusted key provided)
+//   - len(pubKey) != ed25519.PublicKeySize (missing OR malformed/corrupt trusted key)
 //   - env.Signing.Signature is not valid hex (malformed signature)
 //   - ed25519.Verify returns false (signature mismatch, tampered payload, wrong key)
 //
@@ -28,8 +28,12 @@ import (
 //
 // Mirrors the fail-closed shape of catalog.VerifySignatureWithKey (catalog/verify.go:50).
 func VerifyEnvelopeSignature(env PushEnvelope, pubKey ed25519.PublicKey) bool {
-	// Fail-closed: no signing block or no trusted public key.
-	if env.Signing == nil || len(pubKey) == 0 {
+	// Fail-closed: no signing block, or a missing/malformed trusted public key.
+	// The length check must be exact: ed25519.Verify PANICS when len(pubKey) is
+	// non-zero but != PublicKeySize (e.g. a truncated/corrupt pinned key file),
+	// so guarding only len==0 would turn a corrupt key into a crash instead of a
+	// rejection.
+	if env.Signing == nil || len(pubKey) != ed25519.PublicKeySize {
 		return false
 	}
 
