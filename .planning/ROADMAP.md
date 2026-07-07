@@ -177,7 +177,7 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 
 > Route-prefix note (locked during planning): the two streaming/catch-up endpoints ship at `/api/v1/events` and `/api/v1/state` (plus `/api/v1/org-key` for Gap-1 org-key distribution) — the `/v1/...` wording above is shorthand; every shipped aggregator route uses the `/api/v1/` prefix.
 
-**Plans**: 2/4 plans executed
+**Plans**: 3/4 plans executed
 **Wave 1**
 
 - [x] 34-01-PLAN.md — Org-signing foundation: corpus.SignEnvelopeWithIssuer + aggregate signer + `GET /api/v1/org-key` (Gap 1) [AGG-05] (wave 1)
@@ -185,7 +185,7 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 **Wave 2** *(blocked on Wave 1 completion)*
 
 - [x] 34-02-PLAN.md — Subscriber registry + bounded fan-out pool (50) + count-bounded replay ring + Broadcast (fresh nonce per machine, per-dispatch revocation) [AGG-05] (wave 2)
-- [ ] 34-04-PLAN.md — Machine outbound SSE subscribe + org-key fetch/pin + `catalogs watch` daemon wiring + SC-4 fallback regression [PUSH-04, PUSH-06] (wave 2)
+- [x] 34-04-PLAN.md — Machine outbound SSE subscribe + org-key fetch/pin + `catalogs watch` daemon wiring + SC-4 fallback regression [PUSH-04, PUSH-06] (wave 2)
 
 **Wave 3** *(blocked on Wave 2 completion)*
 
@@ -279,6 +279,6 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 | 31. Test, Coverage & E2E + CI Matrix (Gate 2 after) | v1.5.0 | 1/1 | Complete — **Gate 2 PASSED** (maintainer-signed v1.1.0 tag) | 2026-06-22 |
 | 32. Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate | v1.6.0 | 5/5 | Complete    | 2026-07-01 |
 | 33. Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | v1.6.0 | 6/6 | Complete    | 2026-07-06 |
-| 34. Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | v1.6.0 | 2/4 | In Progress|  |
+| 34. Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | v1.6.0 | 3/4 | In Progress|  |
 | 35. Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | v1.6.0 | 0/TBD | Not started | - |
 | 36. End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit | v1.6.0 | 0/TBD | Not started | - |
