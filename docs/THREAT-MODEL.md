@@ -3,7 +3,7 @@
 **Covers:** v1.0.0 + v1.2.0 (Runtime Hardening) + v1.3.0 (Multi-Harness Hook Enforcement) + v1.4.0 (Adjudicated Corpus, Local Loop) + v1.5.0 (Install Posture, released publicly as v1.1.0) + v1.6.0 (Fleet Push Containment)  
 **Originally published:** 2026-05-29 (v1.0.0, Phase 9 capstone)  
 **Last full codebase audit:** 2026-07-07 (pre-Phase-36 audit; S1/S2 findings, see §15)  
-**Last security remediation:** 2026-07-08 (S1 enrollment identity + S2 rate-limiter ordering, see §15)  
+**Last security remediation:** 2026-07-08 (S1 enrollment identity + S2 rate-limiter ordering + T-36-FP enrollment fingerprint-pin chain, see §15)  
 **Status:** Published, refreshed for v1.2.0, v1.3.0, v1.4.0, v1.5.0, and v1.6.0; remediated 2026-06-15 and 2026-07-08
 
 This document describes the security properties Beekeeper provides, the
@@ -1536,8 +1536,10 @@ every other enrolled machine in the same fleet. This section documents the
 whole surface honestly, in the same voice as §10-14: name the boundary, name
 what it does and does not protect, credit what a pre-release audit
 (`pre-phase36-audit-2026-07-07`) verified sound, and name every residual that
-remains after the two findings that audit surfaced (S1, S2) were fixed the same
-phase (Phase 36, 2026-07-08).
+remains after the two findings that audit surfaced (S1, S2), plus a third,
+distinct release-blocker the two-machine E2E itself caught (T-36-FP, the
+enrollment fingerprint-pin chain, plan 36-07), were all fixed the same phase
+(Phase 36, 2026-07-08).
 
 **Everything in this section is opt-in.** An operator who never runs
 `beekeeper aggregate serve` and never enrolls a machine has zero fleet-push
@@ -1619,6 +1621,27 @@ no CRL/OCSP or other revocation-of-the-CA-itself mechanism. This is the same
 class of residual as "no CRL/OCSP for leaf certs" but one level up the chain,
 and is named here as a distinct residual (see below), not conflated with it.
 
+*How the pin actually validates, mechanically:* the aggregator's TLS listener
+(`buildTLSConfig`, `internal/aggregate/server.go`) presents a two-cert chain
+on every handshake — the issued serving leaf **and** the org CA, in that
+order — and the enrollment client (`buildEnrollmentTLSConfig`,
+`internal/corpus/enroll_flow.go`) checks the operator-confirmed fingerprint
+against every cert in the presented chain, so it matches the CA entry even
+though the serving leaf carries its own, different keypair
+(`GenerateServingCert` mints a fresh Ed25519 key per invocation). This was
+**not** always true: the two-machine E2E (36-04) first drove the real,
+distinct-CA-and-serving-cert path and caught that the listener presented the
+serving leaf only, which meant a CA-fingerprint-pinned client could never
+find a match against any real (non-self-signed-single-cert) deployment — a
+release-blocker masked by every unit test's self-signed test double (leaf ==
+CA). Fixed the same phase (36-07): the listener now appends the CA to the
+served chain, proven by a distinct-cert regression test and by the E2E
+driving the real CA-fingerprint path with no workaround. The TOFU boundary
+itself is unchanged by this fix — the pin still only protects to the extent
+the operator's out-of-band fingerprint distribution was not itself
+tampered with; this fix makes that pin actually validate the cert the
+operator confirmed, rather than a different one.
+
 ### Honest time-to-containment framing
 
 The genuine win of fleet push is **faster containment of an already-confirmed
@@ -1689,6 +1712,7 @@ established honesty convention:
 |---|-----|---------------------------------------------|------------------------|
 | S1 | High | `handleEnroll` was gated only by a single org-wide shared bearer token; `SignCSR` copied the CSR CommonName verbatim with no uniqueness check; `Store.Add` unconditionally overwrote any existing record. One token holder could Sybil-mint N CommonNames or re-enroll (silently un-revoke) a victim's CommonName. | Two-gate enrollment: shared bearer token (coarse, unchanged) **plus** a persisted, operator-maintained CN allowlist (`internal/aggregate/allowlist.go`, `beekeeper aggregate allow <machine-cn>`) gating on `csr.Subject.CommonName` only, never a client-supplied body field. `Store.AddIfAbsentOrRevoked` rejects enrollment for any CommonName that is already active and non-revoked. **CLOSED.** |
 | S2 | High | `handlePush` ran the per-machine rate limit **last**, after signature verification and nonce-insert. One enrolled machine flooding validly-signed, unique-nonce envelopes paid full Ed25519-verify cost per rejected request and grew the in-memory `seenNonces` map unboundedly between prune cycles. | `rateLimiter.Allow(cn)` moved to immediately after the CommonName is established from the verified client certificate — before the enrolled/revoked check, before signature verification, before nonce-insert. A flooding machine is now rejected with `429` at the cheapest possible point in the pipeline. **CLOSED.** |
+| T-36-FP | High | `buildTLSConfig` presented only the issued serving leaf certificate; `aggregate init` advertises the org **CA's** fingerprint for operator confirmation. A CA-fingerprint-pinned enrollment client could never find a match against a real (distinct-cert) deployment — masked by every unit test's self-signed single-cert double (leaf == CA). Caught by the two-machine E2E (36-04) driving the real, distinct-cert path for the first time. | `buildTLSConfig` now appends the CA to the served chain (`[servingLeaf, CA]`), fails closed if the CA PEM has no CERTIFICATE block. Proven by a distinct-cert regression test (config-shape + full handshake via the real `corpus.Enroll` client) and by the E2E now pinning the real CA fingerprint end to end, no workaround. **CLOSED (36-07).** |
 
 ### Residual risks
 
