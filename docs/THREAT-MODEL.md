@@ -1,10 +1,10 @@
 # Beekeeper Threat Model
 
-**Covers:** v1.0.0 + v1.2.0 (Runtime Hardening) + v1.3.0 (Multi-Harness Hook Enforcement) + v1.4.0 (Adjudicated Corpus, Local Loop)  
+**Covers:** v1.0.0 + v1.2.0 (Runtime Hardening) + v1.3.0 (Multi-Harness Hook Enforcement) + v1.4.0 (Adjudicated Corpus, Local Loop) + v1.5.0 (Install Posture, released publicly as v1.1.0) + v1.6.0 (Fleet Push Containment)  
 **Originally published:** 2026-05-29 (v1.0.0, Phase 9 capstone)  
-**Last full codebase audit:** 2026-06-05  
-**Last security remediation:** 2026-06-15 (system-wide review, see §14)  
-**Status:** Published, refreshed for v1.2.0, v1.3.0, and v1.4.0; remediated 2026-06-15
+**Last full codebase audit:** 2026-07-07 (pre-Phase-36 audit; S1/S2 findings, see §15)  
+**Last security remediation:** 2026-07-08 (S1 enrollment identity + S2 rate-limiter ordering, see §15)  
+**Status:** Published, refreshed for v1.2.0, v1.3.0, v1.4.0, v1.5.0, and v1.6.0; remediated 2026-06-15 and 2026-07-08
 
 This document describes the security properties Beekeeper provides, the
 attack surfaces it exposes, the known gaps in its defenses, and the
@@ -41,6 +41,7 @@ CI pipeline or developer workstation.
 12. [First-Responder Quarantine and Catalog-to-Sentry Targeting (v1.3.0)](#12-first-responder-quarantine-and-catalog-to-sentry-targeting-v130-post-ship)
 13. [Adjudicated Corpus (Local Loop) (v1.4.0)](#13-adjudicated-corpus-local-loop-v140)
 14. [Security Remediation (2026-06-15)](#14-security-remediation-2026-06-15)
+15. [Fleet Push Containment (v1.6.0)](#15-fleet-push-containment-v160)
 
 ---
 
@@ -1462,3 +1463,217 @@ patch.
   features).
 - Section 11 honesty note (TM-B-02) -> the presence-byte residual is now gated by
   index integrity and the overlay-as-signed-source vector is closed.
+
+---
+
+## 15. Fleet Push Containment (v1.6.0)
+
+v1.6.0 ("Corpus Flywheel / Team-Enterprise First Responder") is the first time
+Beekeeper carries confirmed-malicious signal *between machines*: a machine that
+confirms an incident (via catalog corroboration or human adjudication) can push
+a signed, minimal envelope to an operator-run aggregator, which fans it out to
+every other enrolled machine in the same fleet. This section documents the
+whole surface honestly, in the same voice as §10-14: name the boundary, name
+what it does and does not protect, credit what a pre-release audit
+(`pre-phase36-audit-2026-07-07`) verified sound, and name every residual that
+remains after the two findings that audit surfaced (S1, S2) were fixed the same
+phase (Phase 36, 2026-07-08).
+
+**Everything in this section is opt-in.** An operator who never runs
+`beekeeper aggregate serve` and never enrolls a machine has zero fleet-push
+attack surface: the push client is disabled by default (`PushConfig.Enabled`),
+and a machine that never calls `beekeeper enroll` never holds a client
+certificate the aggregator's mTLS listener will accept.
+
+### The 7-route aggregator surface
+
+The aggregator (`internal/aggregate`) exposes exactly seven HTTP routes. All
+but the first two require a client certificate that chains to the aggregator's
+own CA (`requireClientCert`); there is no eighth, undocumented route, and no
+route accepts an unauthenticated destructive action.
+
+| Route | Auth | Purpose |
+|-------|------|---------|
+| `GET /api/v1/ca.crt` | none (pre-enrollment) | Fetch the org CA certificate so a new machine can compute and confirm its fingerprint before trusting it. |
+| `POST /api/v1/enroll` | shared bearer token + CN allowlist (two gates, see below) | Submit a CSR; the aggregator signs it and returns an enrollment certificate. |
+| `GET /api/v1/whoami` | mTLS | Enrollment status and revocation check for the calling machine's own certificate. |
+| `POST /api/v1/push` | mTLS | Ingest a signed push envelope from a confirming machine. |
+| `GET /api/v1/org-key` | mTLS | Distribute the org public signing key; TOFU-pinned by each machine on first fetch. |
+| `GET /api/v1/events` | mTLS | Outbound Server-Sent-Events fan-out stream; each subscribed machine receives re-signed push envelopes as they arrive. |
+| `GET /api/v1/state` | mTLS | Signed whole-fleet state snapshot, for a machine that reconnects after being offline and needs to catch up rather than replay the live stream. |
+
+### Three trust boundaries
+
+**1. Machine <-> aggregator (enrollment identity).** A machine's identity to
+the rest of the fleet is exactly its mTLS certificate CommonName — nothing
+else. The root of that identity is the enrollment step itself. Before Phase
+36, enrollment was gated by a single org-wide shared bearer token with no
+per-machine check: `SignCSR` copied the CSR's CommonName verbatim with no
+uniqueness check, and `Store.Add` unconditionally overwrote any existing
+record for a MachineID, including a revoked one. One token holder could mint
+N distinct CommonNames (Sybil-inflating `source_count` toward the corroboration
+enforce threshold) or re-submit a victim's exact CommonName to silently
+un-revoke/supersede that victim's enrollment (identity takeover). This is
+**S1**, fixed this phase (see "Findings fixed this phase" below): `handleEnroll`
+is now a two-gate flow — the shared bearer token proves "you have org access
+at all" (coarse), and a new operator-maintained CN allowlist
+(`internal/aggregate/allowlist.go`, populated via `beekeeper aggregate allow
+<machine-cn>`) proves "you are this specific, pre-authorized machine" (fine) —
+and `Store.AddIfAbsentOrRevoked` rejects any enrollment attempt for a CommonName
+that is already active and non-revoked, independent of which S1 option gates
+the request. Enrollment certificates are valid 365 days; there is no CRL or
+OCSP for them, so revocation is app-layer only (`Store.IsRevoked`, reloaded
+every 5 seconds from `beekeeper aggregate revoke`'s on-disk writes, union-only
+so a stale read can never un-revoke a machine).
+
+**2. The aggregator org-signing key as a single-point fan-out root.** Every
+envelope the aggregator fans out — whether freshly pushed or replayed from
+`/api/v1/state` — is re-signed with one org-wide Ed25519 key
+(`corpus.LoadOrCreateSigningKey`, generated-or-loaded once at `Start()` and
+runtime-loaded from the aggregator's self-protected StateDir, never
+committed). This is a deliberate concentration of trust: an attacker who
+compromises this one key can forge an arbitrary `watch_and_block` fan-out
+envelope to every subscribed machine in the fleet, fleet-wide false-intel
+injection. There is no distributed-trust or threshold-signing scheme; the org
+key is a single point of failure by design, the same way a CA's root key is.
+Each machine fetches and TOFU-pins the org public key on first connect via
+`GET /api/v1/org-key` (`corpus.FetchAndPinOrgKey`, wired into
+`maybeStartSSESubscribe` this phase). The pin is a plain file write with **no
+change-detection**: every subsequent fetch silently reclobbers the pinned key
+with whatever the aggregator currently serves. This is an accepted residual
+(HARD-06, grace-period dual-key rotation, deferred), not a defect fixed this
+phase — see "Residual risks" below.
+
+**3. Enrollment CA fingerprint-pin TOFU.** `beekeeper enroll` requires a
+mandatory, typed confirmation of the CA's SHA-256 SPKI fingerprint before it
+will trust the CA returned by `GET /api/v1/ca.crt` — there is no flag to skip
+this step. What it protects: a network-path attacker who tries to substitute a
+different CA at the moment of first enrollment, provided the operator obtained
+the real fingerprint out-of-band correctly (e.g. read off the aggregator
+operator's console, not copied from the same channel an attacker could also
+control). What it does **not** protect against: a compromised aggregator
+operator who is honestly running the real CA but issuing certificates for
+arbitrary CommonNames — that is exactly the S1 gap fixed this phase, one layer
+below the CA itself — nor a stolen or leaked CA private key, for which there is
+no CRL/OCSP or other revocation-of-the-CA-itself mechanism. This is the same
+class of residual as "no CRL/OCSP for leaf certs" but one level up the chain,
+and is named here as a distinct residual (see below), not conflated with it.
+
+### Honest time-to-containment framing
+
+The genuine win of fleet push is **faster containment of an already-confirmed
+incident, within an opted-in fleet, for machines that are online and
+subscribed.** When machine A corroborates a malicious package (through the
+same catalog-corroboration or human-adjudication path that already drives its
+own local enforcement) and pushes, every other enrolled, connected machine in
+the same fleet receives, verifies, and acts on that signal within seconds,
+without waiting for the next scheduled catalog sync against a public feed.
+
+Fleet push is explicitly **not** a broader or more authoritative catalog than
+OSV, Socket, or Bumblebee. It carries no new intelligence about packages
+nobody in the fleet has seen; it only propagates an incident one machine in
+this specific fleet has already confirmed. A machine outside the fleet, or a
+fleet member that is offline at push time (until it reconnects and catches up
+via `GET /api/v1/state`), gets no benefit at all. The corroboration semantics
+that gate local enforcement (§3) still apply identically on the receiving
+side — a fleet push does not bypass or lower the bar for a `watch_and_block`
+decision, it only changes *how fast* a confirmed decision reaches a sibling
+machine.
+
+### Controls verified sound
+
+The pre-Phase-36 audit (`pre-phase36-audit-2026-07-07`) independently
+re-verified the following controls against the actual code, not just design
+intent. They are credited here, not just the gaps, per this document's
+established honesty convention:
+
+- **Fail-closed receive pipeline at every step.** `ReceiveAndActuate`
+  (`cmd/beekeeper/fleet_actuate.go`) is an ordered, nine-step rejection chain;
+  every step returns before any side effect on failure. A nonce-store that
+  fails to open, or errors mid-check, fails **closed** by explicit comment and
+  test — nothing is actuated.
+- **mTLS identity derived only from the verified certificate CommonName.**
+  Both `handlePush` (aggregator ingest) and the enrollment flow derive `cn`
+  exclusively from the cert the TLS handshake already verified
+  (`leaf.Subject.CommonName`); no client-supplied body field is ever trusted
+  for identity.
+- **Durable receive-side nonce store (bbolt, Phase 35).** The two-machine
+  end-to-end proof (SDEF-04, this phase) exercises this directly: a captured,
+  still-fresh envelope replayed after the *receiving* machine's daemon
+  restarts is rejected, because the durable store survives the restart.
+- **Canonical signing-completeness gate runs before signature verification,
+  at both the aggregator and the receiver.** Because `Issuer` is not part of
+  the signed bytes, both `push_handler.go` and `fleet_actuate.go` check
+  `SigningBlockComplete` before calling `VerifyEnvelopeSignature`, identically
+  implemented at both tiers — a malformed signing block cannot slip past
+  verification through an incomplete-block edge case.
+- **The local overlay can never self-amplify into a signed, fleet-push-worthy
+  source.** `buildFleetOverlayEntry` always writes `CatalogSignature: ""`, so
+  an unsigned overlay entry is permanently warn-tier and cannot itself become
+  the corroborating evidence for another machine's block.
+- **The CA can only ever issue leaf certificates.** `GenerateCA` sets
+  `MaxPathLenZero: true`, so a compromised or malicious enrollment cannot
+  produce a subordinate CA capable of minting more certificates.
+- **Both fuzz gates are wired into the release gate, with seed corpora, and
+  `-race` runs on all three OSes.** `FuzzParsePushEnvelope` and
+  `FuzzParseReceivedEnvelope` are release-blocking CI jobs, not optional
+  checks.
+- **The S1 and S2 fixes shipped this phase, with adversarial tests.** S1
+  (enrollment identity/Sybil + identity-takeover) and S2 (rate-limiter
+  ordering DoS, below) are both closed, not merely documented as residuals —
+  see "Findings fixed this phase."
+
+### Findings fixed this phase
+
+| # | Sev | Issue (verified in code, audit 2026-07-07) | Resolution (Phase 36) |
+|---|-----|---------------------------------------------|------------------------|
+| S1 | High | `handleEnroll` was gated only by a single org-wide shared bearer token; `SignCSR` copied the CSR CommonName verbatim with no uniqueness check; `Store.Add` unconditionally overwrote any existing record. One token holder could Sybil-mint N CommonNames or re-enroll (silently un-revoke) a victim's CommonName. | Two-gate enrollment: shared bearer token (coarse, unchanged) **plus** a persisted, operator-maintained CN allowlist (`internal/aggregate/allowlist.go`, `beekeeper aggregate allow <machine-cn>`) gating on `csr.Subject.CommonName` only, never a client-supplied body field. `Store.AddIfAbsentOrRevoked` rejects enrollment for any CommonName that is already active and non-revoked. **CLOSED.** |
+| S2 | High | `handlePush` ran the per-machine rate limit **last**, after signature verification and nonce-insert. One enrolled machine flooding validly-signed, unique-nonce envelopes paid full Ed25519-verify cost per rejected request and grew the in-memory `seenNonces` map unboundedly between prune cycles. | `rateLimiter.Allow(cn)` moved to immediately after the CommonName is established from the verified client certificate — before the enrolled/revoked check, before signature verification, before nonce-insert. A flooding machine is now rejected with `429` at the cheapest possible point in the pipeline. **CLOSED.** |
+
+### Residual risks
+
+Consistent with this document's convention of naming every gap rather than
+editing it away, the following residuals remain after the S1/S2 fixes above:
+
+- **Overlay-entry signing is deferred; unsigned overlay stays warn-tier
+  (HARD-01).** A locally-added overlay entry is never treated as a signed,
+  fleet-corroborating source. This is unchanged from the pre-existing overlay
+  design (§9) and remains a documented gap, not new to fleet push.
+- **No CRL/OCSP for leaf enrollment certs, and no revocation mechanism for
+  the CA itself.** These are two distinct residuals (see trust boundary #3
+  above). Leaf-cert revocation is app-layer only (`Store.IsRevoked`), bounding
+  a stolen-leaf-cert exposure window at up to 365 days if the app-layer
+  revocation path is somehow never invoked. There is no transparency
+  mechanism for the CA's own key beyond operator vigilance.
+- **The aggregator's ingest-side replay defense (`seenNonces`) is in-memory
+  only and resets on aggregator restart.** The receive-side (each machine's
+  own bbolt nonce store, Phase 35) is durable and survives restart — the SDEF-04
+  end-to-end proof exercises exactly this asymmetry, deliberately, to keep it
+  visible rather than hide it. A durable aggregator-side ingest store is
+  deferred, not shipped this phase.
+- **The org-signing key is a single point of trust, and its TOFU pin silently
+  reclobbers on every fetch with no change detection (HARD-06, deferred).** See
+  trust boundary #2 above. A compromise of the org key is fleet-wide; there is
+  no threshold-signing or dual-key rotation grace period yet.
+- **The receiver trusts the org-asserted `source_count` for corroboration
+  counting, but re-derives the enforcement tier locally and never trusts the
+  org-asserted `confidence_tier` label.** This is a precise, deliberate
+  distinction, not an oversight: `source_count` is a number carried inside a
+  cryptographically verified, org-signed envelope, and is used directly as
+  input to corroboration counting. The `confidence_tier` string the envelope
+  also carries (for logging/audit convenience) is **never** trusted as a
+  pre-computed decision — `ReceiveAndActuate` always recomputes the
+  enforcement tier itself, locally, from `source_count`, via
+  `policy.ConfidenceTierFromCount` (the same pure function that gates local
+  §3 corroboration). It would be inaccurate to describe the receiver as
+  "trusting nothing from the aggregator" — it trusts the aggregator's org-signed
+  identification of *what* was flagged and by how many sources, and nothing
+  about *how the aggregator itself thinks that should be enforced*.
+
+The overall shape of this residual list, post-S1/S2, is exactly the set
+CONTEXT.md anticipated: the two findings the audit rated more serious than the
+roadmap's originally-planned residuals are now closed; what remains is the
+genuinely-deferred, explicitly out-of-scope-this-phase set (overlay signing,
+CRL/OCSP, durable ingest replay, org-key rotation), each of which trades a
+named, bounded exposure for shipping v1.6.0 now rather than gating it on a
+later hardening band.
