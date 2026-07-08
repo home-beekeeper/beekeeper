@@ -25,18 +25,23 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 // guarantees r.TLS.VerifiedChains is non-empty before this handler runs.
 //
 // The pipeline below enforces a STRICT order (plan 33-05 must_haves; the
-// security correction from 33-RESEARCH). Every rejection returns BEFORE the
-// fleet-corroboration store is touched (SC-1, SC-3):
+// security correction from 33-RESEARCH; the S2 DoS-ordering fix from
+// 36-CONTEXT D-01). Every rejection returns BEFORE the fleet-corroboration
+// store is touched (SC-1, SC-3):
 //
 //  1. parsePushEnvelope (1MB cap)                                 -> 400
 //  2. action_hint != corpus.ActionHintWatchAndBlock                -> 400 (AGG-07/SDEF-02)
 //  3. empty BehaviorSignatureHash                                  -> 400 (O-1 empty-hash guard)
 //  4. signingBlockComplete false                                   -> 400 (AGG-03)
-//  5. non-enrolled or revoked machine (cn from the verified cert)  -> 403
-//  6. VerifyEnvelopeSignature with the cert-derived public key     -> 401 (O-3)
-//  7. envelopeFresh false                                          -> 400 (O-5)
-//  8. seenNonces.SeenThenAdd replay                                -> 409 (O-4)
-//  9. rateLimiter.Allow(cn) false                                  -> 429 (SC-5)
+//  5. cn := leaf.Subject.CommonName (mTLS-verified cert only)
+//  6. rateLimiter.Allow(cn) false                                  -> 429 (SC-5, S2: moved before
+//     verify/nonce-insert so a flood of validly-signed, unique-nonce
+//     envelopes from one machine is throttled BEFORE it pays the cost of
+//     Ed25519 verification or grows the in-memory seenNonces map)
+//  7. non-enrolled or revoked machine                              -> 403
+//  8. VerifyEnvelopeSignature with the cert-derived public key     -> 401 (O-3)
+//  9. envelopeFresh false                                          -> 400 (O-5)
+// 10. seenNonces.SeenThenAdd replay                                -> 409 (O-4)
 //
 // success -> s.fleet.Record(...) -> 200 {source_count, confidence_tier}
 func (s *server) handlePush(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +89,24 @@ func (s *server) handlePush(w http.ResponseWriter, r *http.Request) {
 	leaf := r.TLS.VerifiedChains[0][0]
 	cn := leaf.Subject.CommonName
 
+	// S2 fix (36-CONTEXT D-01): the per-machine token-bucket rate limit runs
+	// IMMEDIATELY after cn is derived — before the enrolled/revoked check,
+	// signature verify, and nonce insert. This closes the DoS amplification
+	// window where a flood of validly-signed, unique-nonce envelopes from one
+	// enrolled machine could grow the in-memory seenNonces map unboundedly
+	// and burn CPU on real Ed25519 verification before finally being
+	// throttled. A revoked-but-still-cert-holding machine now consumes a
+	// rate-limit token before being told "you're revoked" — an accepted,
+	// bounded tradeoff (36-RESEARCH.md "S2 Fix Research"): the limiter's
+	// key space is already bounded by the enrolled-machine set (T-33-12),
+	// and a revoked machine still holds a valid cert, so it stays within the
+	// intended key space rather than admitting an attacker who never
+	// enrolled.
+	if !s.rateLimiter.Allow(cn) {
+		writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded")
+		return
+	}
+
 	if _, enrolled := s.store.Get(cn); !enrolled || s.store.IsRevoked(cn) {
 		writeJSONError(w, http.StatusForbidden, "machine not enrolled or revoked")
 		return
@@ -113,12 +136,6 @@ func (s *server) handlePush(w http.ResponseWriter, r *http.Request) {
 	// carrying the same nonce.
 	if s.seenNonces.SeenThenAdd(env.Signing.Nonce, now) {
 		writeJSONError(w, http.StatusConflict, "nonce already seen (replay)")
-		return
-	}
-
-	// SC-5: per-machine token-bucket rate limit, isolated per CommonName.
-	if !s.rateLimiter.Allow(cn) {
-		writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded")
 		return
 	}
 

@@ -601,6 +601,77 @@ func TestHandlePushRateLimit429(t *testing.T) {
 	}
 }
 
+// seenNonceCount reads the number of nonces currently recorded in sn,
+// WITHOUT mutating it — used only to assert "zero seenNonces growth" on a
+// rate-limited request (S2: the whole point of moving the rate limit before
+// nonce-insert is that a throttled request never reaches SeenThenAdd).
+func seenNonceCount(sn *seenNonceSet) int {
+	sn.mu.Lock()
+	defer sn.mu.Unlock()
+	return len(sn.seen)
+}
+
+// ---------------------------------------------------------------------------
+// S2 (36-CONTEXT D-01): rate-limit precedes verify/nonce-insert
+// ---------------------------------------------------------------------------
+
+// TestHandlePushRateLimitPrecedesVerify proves the S2 fix deterministically:
+// with the test CN's rate-limit bucket already exhausted, a request carrying
+// an intentionally-invalid signature (which would otherwise fail
+// verification with 401) is rejected 429, not 401 — proving the rate limit
+// runs BEFORE VerifyEnvelopeSignature. It also asserts the throttled request
+// never grew seenNonces, proving the rate limit runs before the nonce
+// insert too (no CPU/memory amplification window).
+//
+// The bucket is drained deterministically via AllowAt at an instant far in
+// the future: rate.Limiter.advance clamps its internal "last" to
+// min(last, t), so once "last" is pinned to a future instant, a subsequent
+// real-clock Allow(cn) call (t = time.Now(), which is Before that pinned
+// last) computes zero elapsed time and therefore zero refill — the bucket
+// stays deterministically exhausted regardless of how slowly this test
+// machine runs, with no reliance on wall-clock timing during the request
+// itself.
+func TestHandlePushRateLimitPrecedesVerify(t *testing.T) {
+	tc := newTestCerts(t)
+	addr, agg := startPushAggServer(t, tc)
+
+	machineID := "machine-rate-precedes-verify"
+	priv, cert := enrollTestMachine(t, addr, tc, machineID)
+	client := buildMTLSClient(t, tc.caCertPEM, &cert)
+
+	// Drain the burst at a pinned future instant so the bucket cannot refill
+	// before the real request below is processed at time.Now().
+	future := time.Now().Add(24 * time.Hour)
+	for i := 0; i < defaultPushBurst; i++ {
+		if !agg.rateLimiter.AllowAt(machineID, future) {
+			t.Fatalf("AllowAt(%q, future) call %d = false, want true (draining the burst)", machineID, i+1)
+		}
+	}
+	if agg.rateLimiter.AllowAt(machineID, future) {
+		t.Fatalf("AllowAt(%q, future) post-drain = true, want false (bucket must be exhausted before the HTTP request)", machineID)
+	}
+
+	// An intentionally-invalid signature: if the rate limit did NOT run
+	// first, this envelope would fail VerifyEnvelopeSignature and return 401
+	// instead of 429.
+	env := buildSignedPushEnvelope(t, priv, machineID, "npm:rate-precedes-verify-pkg", "1.0.0", "behPRECEDE")
+	env.Signature.PackageOrExtensionID = "npm:rate-precedes-verify-pkg-tampered"
+
+	resp := postPush(t, client, addr, env)
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusTooManyRequests {
+		body, _ := io.ReadAll(resp.Body)
+		t.Errorf("status = %d, want 429 (rate limit must precede signature verify, S2); body: %q", resp.StatusCode, body)
+	}
+	if got := seenNonceCount(agg.seenNonces); got != 0 {
+		t.Errorf("seenNonces count = %d, want 0 (throttled request must never reach the nonce insert, S2)", got)
+	}
+	if got := fleetSourceCount(agg.fleet, "npm:rate-precedes-verify-pkg-tampered", "1.0.0", "behPRECEDE"); got != 0 {
+		t.Errorf("fleet source_count = %d, want 0 (zero state mutation)", got)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // O-5 / O-4: stale envelope and replayed nonce
 // ---------------------------------------------------------------------------
