@@ -559,10 +559,23 @@ func TestHandlePushCorroborationTwoMachines(t *testing.T) {
 // O-2 / SC-5: per-machine rate limit
 // ---------------------------------------------------------------------------
 
-// TestHandlePushRateLimit429 drives more than defaultPushBurst rapid requests
-// from one machine and asserts at least one 429, while a second, distinct
-// machine remains unaffected (rate limiting is isolated per machine, never
-// global).
+// rateLimitFloodExtra is the number of requests sent PAST defaultPushBurst
+// by TestHandlePushRateLimit429 (D-06 de-flake). The deterministic
+// burst-boundary assertion itself lives in
+// TestMachineRateLimiterAllowAtDeterministic (ratelimit_test.go), which
+// drives AllowAt with explicit time.Time values and has zero wall-clock
+// dependence; this HTTP-level test stays a looser, but now robust, "429
+// eventually under a burst" integration check per 36-RESEARCH.md's De-flake
+// Research. At 1 rps refill, avoiding a single 429 across the whole loop
+// would require ~rateLimitFloodExtra seconds of real wall-clock elapsed
+// time between requests sent in a tight loop over a live localhost mTLS
+// connection — not plausible even under heavy CI/full-suite CPU contention.
+const rateLimitFloodExtra = 40
+
+// TestHandlePushRateLimit429 drives well more than defaultPushBurst rapid
+// requests from one machine, sent as fast as possible in a tight loop, and
+// asserts at least one 429, while a second, distinct machine remains
+// unaffected (rate limiting is isolated per machine, never global).
 func TestHandlePushRateLimit429(t *testing.T) {
 	tc := newTestCerts(t)
 	addr, _ := startPushAggServer(t, tc)
@@ -576,7 +589,7 @@ func TestHandlePushRateLimit429(t *testing.T) {
 	// corpus.SignEnvelope), so replay (409) never masks the rate-limit (429)
 	// boundary we're driving toward here.
 	sawTooManyRequests := false
-	for i := 0; i < defaultPushBurst+1; i++ {
+	for i := 0; i < defaultPushBurst+rateLimitFloodExtra; i++ {
 		env := buildSignedPushEnvelope(t, privA, "machine-rate-a", "npm:rate-pkg", "1.0.0", "behRATE")
 		resp := postPush(t, clientA, addr, env)
 		status := resp.StatusCode
@@ -588,7 +601,7 @@ func TestHandlePushRateLimit429(t *testing.T) {
 		}
 	}
 	if !sawTooManyRequests {
-		t.Errorf("expected at least one 429 after %d rapid requests (burst=%d)", defaultPushBurst+1, defaultPushBurst)
+		t.Errorf("expected at least one 429 after %d rapid requests (burst=%d)", defaultPushBurst+rateLimitFloodExtra, defaultPushBurst)
 	}
 
 	// A second, distinct machine must be unaffected (SC-5: isolated per machine).
