@@ -117,7 +117,7 @@ Full detail: [`milestones/v1.5.0-ROADMAP.md`](milestones/v1.5.0-ROADMAP.md). Rel
 - [x] **Phase 33: Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate** - Signed push, aggregator verify + fleet corroboration, per-machine rate-limiting, aggregator-side action_hint string check + fuzz gate (completed 2026-07-06)
 - [x] **Phase 34: Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot** - SSE fan-out, org re-sign per machine, bounded worker pool, signed offline catch-up state snapshot (completed 2026-07-07)
 - [x] **Phase 35: Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring** - Four-step containment arm, durable bbolt nonce store, independent corroboration, receiver fuzz gate, FRB-05 overlay wiring (completed 2026-07-07)
-- [ ] **Phase 36: End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit** - Two-machine E2E release gate, THREAT-MODEL honest framing, blast-radius audit before any public announcement
+- [x] **Phase 36: End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit** - Two-machine E2E release gate, THREAT-MODEL honest framing, blast-radius audit before any public announcement (completed 2026-07-08)
 
 ### Phase 32: Key Infrastructure + Aggregator Scaffold + Enrollment + TLS Gate
 
@@ -233,7 +233,7 @@ Wave 2 *(blocked on Wave 1 completion)*:
   3. `docs/THREAT-MODEL.md` includes a "Fleet Push Containment" section naming honest time-to-containment scope (faster containment for confirmed incidents within an opted-in fleet only; not a broader or more authoritative catalog than OSV) and the first-slice residual risks (unsigned overlay is warn-tier; overlay-entry signing deferred to hardening band)
   4. The blast-radius audit confirms: no `auto_purge` endpoint exists in the aggregator HTTP mux; `corpus-signing.key` is not used as the enrollment key; the aggregator org key is runtime-loaded from self-protected StateDir and never committed; all five PRD §8 guards hold simultaneously at sender, aggregator, and receiver
 
-**Plans**: 4/6 plans executed
+**Plans**: 6/6 plans complete
 
 Wave 1 *(prerequisites + S1/S2 hardening + de-flake + threat-model doc — disjoint files, parallel)*:
 
@@ -244,8 +244,8 @@ Wave 1 *(prerequisites + S1/S2 hardening + de-flake + threat-model doc — disjo
 
 Wave 2 *(blocked on Wave 1)*:
 
-- [ ] 36-04-PLAN.md — Two-machine E2E containment proof + aggregator-restart replay-rejection + e2e-fleet CI release gate [SDEF-04]
-- [ ] 36-05-PLAN.md — SDEF-03 auto_purge triple-check + SDEF-06 blast-radius standing gates (mux/import/key + fail-closed) [SDEF-03, SDEF-06]
+- [x] 36-04-PLAN.md — Two-machine E2E containment proof + aggregator-restart replay-rejection + e2e-fleet CI release gate [SDEF-04]
+- [x] 36-05-PLAN.md — SDEF-03 auto_purge triple-check + SDEF-06 blast-radius standing gates (mux/import/key + fail-closed) [SDEF-03, SDEF-06]
 
 ## Carried Candidates for the Next Milestone
 
@@ -307,4 +307,4 @@ Wave 2 *(blocked on Wave 1)*:
 | 33. Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | v1.6.0 | 6/6 | Complete    | 2026-07-06 |
 | 34. Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | v1.6.0 | 4/4 | Complete    | 2026-07-07 |
 | 35. Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | v1.6.0 | 7/7 | Complete    | 2026-07-07 |
-| 36. End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit | v1.6.0 | 4/6 | In Progress|  |
+| 36. End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit | v1.6.0 | 6/6 | Complete   | 2026-07-08 |
