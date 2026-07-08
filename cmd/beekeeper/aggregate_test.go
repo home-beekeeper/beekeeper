@@ -8,6 +8,9 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -152,6 +155,56 @@ func TestAggregateInitRequiresOrg(t *testing.T) {
 
 	if err := root.Execute(); err == nil {
 		t.Error("aggregate init without --org: expected error, got nil")
+	}
+}
+
+// TestAggregateAllow verifies that 'beekeeper aggregate allow <machine-cn>'
+// (S1 fix, D-01, T-36-S1) persists the given CommonName to the
+// StateDir-relative allowlist.json, and that running it twice (idempotent)
+// leaves a single entry.
+func TestAggregateAllow(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("BEEKEEPER_HOME", home)
+
+	root := newRootCmd()
+	root.SetArgs([]string{"aggregate", "allow", "test-machine-cn"})
+	root.SilenceErrors = true
+	root.SilenceUsage = true
+	if err := root.Execute(); err != nil {
+		t.Fatalf("aggregate allow test-machine-cn: %v", err)
+	}
+
+	allowlistPath := filepath.Join(home, "beekeeper", "aggregate", "allowlist.json")
+	data, err := os.ReadFile(allowlistPath)
+	if err != nil {
+		t.Fatalf("read allowlist file %q: %v", allowlistPath, err)
+	}
+	var cns []string
+	if err := json.Unmarshal(data, &cns); err != nil {
+		t.Fatalf("parse allowlist file: %v", err)
+	}
+	if len(cns) != 1 || cns[0] != "test-machine-cn" {
+		t.Errorf("allowlist contents: got %v, want [\"test-machine-cn\"]", cns)
+	}
+
+	// Idempotent: running allow again for the same CN must not duplicate it.
+	root2 := newRootCmd()
+	root2.SetArgs([]string{"aggregate", "allow", "test-machine-cn"})
+	root2.SilenceErrors = true
+	root2.SilenceUsage = true
+	if err := root2.Execute(); err != nil {
+		t.Fatalf("aggregate allow test-machine-cn (second run): %v", err)
+	}
+	data, err = os.ReadFile(allowlistPath)
+	if err != nil {
+		t.Fatalf("read allowlist file after second run: %v", err)
+	}
+	cns = nil
+	if err := json.Unmarshal(data, &cns); err != nil {
+		t.Fatalf("parse allowlist file after second run: %v", err)
+	}
+	if len(cns) != 1 {
+		t.Errorf("allowlist after re-adding same CN: got %d entries, want 1: %v", len(cns), cns)
 	}
 }
 
