@@ -6,9 +6,9 @@ current_phase: 36
 current_phase_name: End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit
 status: executing
 stopped_at: Phase 36 planned (6 plans, 2 waves; plan-checker PASSED)
-last_updated: "2026-07-07T22:44:03.214Z"
-last_activity: 2026-07-07
-last_activity_desc: Phase 35 complete, transitioned to Phase 36
+last_updated: "2026-07-08T06:10:49.516Z"
+last_activity: 2026-07-08
+last_activity_desc: Phase 36 execution started
 progress:
   total_phases: 5
   completed_phases: 4
@@ -24,16 +24,16 @@ progress:
 See: .planning/PROJECT.md (updated 2026-06-22 -- v1.5.0 milestone close)
 
 **Core value:** A hijacked or off-task agent cannot successfully act on the developer's machine without Beekeeper deciding to permit it.
-**Current focus:** Phase 35 — receive-side-actuator-durable-replay-verify-source-count-re-
+**Current focus:** Phase 36 — End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit
 
 > ⏸ **v1.1.0 "Pollen" is PARKED, not closed** — paused at the 05-05 maintainer release checkpoint. To resume the release: see `.planning/phases/05-contribution-back-milestone-close/.continue-here.md` and `docs/release-runbook.md`. The four signed-tag releases remain in the "Deferred Items" table below. Do not archive v1.1.0 until the runbook is run + 05-05 Task 3 completes.
 
 ## Current Position
 
-Phase: 36 — End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit
-Plan: Not started
-Status: Ready to execute
-Last activity: 2026-07-07 — Phase 35 complete, transitioned to Phase 36
+Phase: 36 (End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit) — EXECUTING
+Plan: 1 of 6
+Status: Executing Phase 36
+Last activity: 2026-07-08 — Phase 36 execution started
 
 ## Phase Summary (v1.6.0 — Corpus Flywheel / Team-Enterprise First Responder)
 
