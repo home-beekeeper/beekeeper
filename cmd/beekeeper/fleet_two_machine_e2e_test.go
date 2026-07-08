@@ -443,47 +443,19 @@ func TestTwoMachineFleetContainmentE2E(t *testing.T) {
 	runSubprocessExpectSuccess(t, "aggregate init", binPath, aggHome, "",
 		"aggregate", "init", "--org", "TwoMachineE2EOrg", "--hostname", "127.0.0.1")
 
-	// PRE-EXISTING PRODUCTION FINDING (discovered by driving this E2E flow for
-	// the first time — see SUMMARY "Deviations from Plan" / "Threat Flags"):
-	// `aggregate init` advertises the ORG CA'S SPKI fingerprint for out-of-band
-	// pinning (aggregate.FingerprintHex over ca.crt), but internal/aggregate's
-	// TLS listener (buildTLSConfig, server.go) presents ONLY the ISSUED SERVING
-	// LEAF certificate during the handshake (Certificates: []tls.Certificate{
-	// cert} built from aggregator.crt/aggregator.key alone — the CA cert is
-	// NEVER included in the served chain). The serving leaf has ITS OWN,
-	// DIFFERENT Ed25519 keypair (GenerateServingCert generates a fresh keypair
-	// per invocation) — its SubjectPublicKeyInfo is NOT the CA's. Because
-	// corpus.Enroll's fingerprint-pinned TLS client (buildEnrollmentTLSConfig)
-	// checks every PRESENTED cert's SPKI against the pinned value, pinning the
-	// advertised CA fingerprint against a REAL two-cert deployment (CA + a
-	// CA-signed-but-distinct-keypair serving leaf) can NEVER succeed — this was
-	// previously masked because every existing corpus/enroll_flow_test.go test
-	// uses a SELF-SIGNED single-cert test double (servingCert == CA cert, one
-	// keypair), which trivially satisfies the pin by construction and never
-	// exercises the real two-cert issuance path. This plan's prohibitions bar
-	// any production-code fix here ("test file + CI YAML only") — worked around
-	// below by pinning the SERVING LEAF's own fingerprint (the value the TLS
-	// handshake's VerifyPeerCertificate callback actually checks) as
-	// --ca-fingerprint, while the SEPARATE typed-confirmation step (which
-	// corpus.Enroll computes over the FETCHED ca.crt response BODY, i.e. the
-	// real CA cert content) still needs the real CA cert's OWN fingerprint —
-	// these are two DIFFERENT values in the current implementation, which is
-	// itself part of the discovered discrepancy. This is a TEST-ONLY
-	// workaround, not a statement that the CA-fingerprint UX is safe as
-	// documented — see SUMMARY for the recommended follow-up.
-	servingCertPEM, err := os.ReadFile(filepath.Join(aggStateDir, "aggregate", "aggregator.crt"))
-	if err != nil {
-		t.Fatalf("read aggregator serving cert: %v", err)
-	}
-	servingBlock, _ := pem.Decode(servingCertPEM)
-	if servingBlock == nil {
-		t.Fatalf("aggregator serving cert has no PEM block")
-	}
-	servingCertFingerprint, err := aggregate.FingerprintHex(servingBlock.Bytes)
-	if err != nil {
-		t.Fatalf("compute serving-cert fingerprint: %v", err)
-	}
-
+	// 36-07 fix (gap_closure): `aggregate init` advertises the ORG CA'S SPKI
+	// fingerprint for out-of-band pinning (aggregate.FingerprintHex over
+	// ca.crt), and internal/aggregate's TLS listener (buildTLSConfig,
+	// server.go) now presents [servingLeaf, CA] during the handshake — the CA
+	// is appended to the served chain, so corpus.Enroll's fingerprint-pinned
+	// TLS client (buildEnrollmentTLSConfig, which loops over every PRESENTED
+	// cert's SPKI) finds the pinned CA fingerprint even though the serving
+	// leaf has its OWN, DIFFERENT Ed25519 keypair (GenerateServingCert
+	// generates a fresh keypair per invocation). This drives the REAL shipped
+	// enrollment path end to end — a single fingerprint value, computed once
+	// from the real CA cert, is used for both the TLS pin and the
+	// typed-confirmation step (which corpus.Enroll computes over the FETCHED
+	// ca.crt response BODY — the same real CA cert content).
 	caCertPEM, err := os.ReadFile(filepath.Join(aggStateDir, "aggregate", "ca.crt"))
 	if err != nil {
 		t.Fatalf("read aggregator ca.crt: %v", err)
@@ -492,7 +464,11 @@ func TestTwoMachineFleetContainmentE2E(t *testing.T) {
 	if caBlock == nil {
 		t.Fatalf("aggregator ca.crt has no PEM block")
 	}
-	realCACertFingerprint, err := aggregate.FingerprintHex(caBlock.Bytes)
+	// caFingerprint is the single fingerprint value used for BOTH the TLS pin
+	// (--ca-fingerprint) and the typed-confirmation step below — the real
+	// shipped enrollment UX, now that buildTLSConfig presents the CA in its
+	// chain (36-07 fix).
+	caFingerprint, err := aggregate.FingerprintHex(caBlock.Bytes)
 	if err != nil {
 		t.Fatalf("compute CA cert fingerprint: %v", err)
 	}
@@ -544,10 +520,10 @@ func TestTwoMachineFleetContainmentE2E(t *testing.T) {
 	// (fingerprint-pinned TLS + mandatory typed confirmation piped to stdin —
 	// there is no --skip-verification flag, per enroll.go).
 	// =========================================================================
-	runSubprocessExpectSuccess(t, "enroll machine A", binPath, aHome, realCACertFingerprint+"\n",
-		"enroll", "--aggregator", aggURL, "--ca-fingerprint", servingCertFingerprint, "--token", twoMachEnrollToken)
-	runSubprocessExpectSuccess(t, "enroll machine B", binPath, bHome, realCACertFingerprint+"\n",
-		"enroll", "--aggregator", aggURL, "--ca-fingerprint", servingCertFingerprint, "--token", twoMachEnrollToken)
+	runSubprocessExpectSuccess(t, "enroll machine A", binPath, aHome, caFingerprint+"\n",
+		"enroll", "--aggregator", aggURL, "--ca-fingerprint", caFingerprint, "--token", twoMachEnrollToken)
+	runSubprocessExpectSuccess(t, "enroll machine B", binPath, bHome, caFingerprint+"\n",
+		"enroll", "--aggregator", aggURL, "--ca-fingerprint", caFingerprint, "--token", twoMachEnrollToken)
 
 	bEnrollCertPath := filepath.Join(bCorpusDir, "corpus-push-enrollment.crt")
 	bOrgCACertPath := filepath.Join(bCorpusDir, "org-ca.crt")
