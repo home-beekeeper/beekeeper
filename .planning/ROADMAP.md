@@ -233,7 +233,9 @@ Wave 2 *(blocked on Wave 1 completion)*:
   3. `docs/THREAT-MODEL.md` includes a "Fleet Push Containment" section naming honest time-to-containment scope (faster containment for confirmed incidents within an opted-in fleet only; not a broader or more authoritative catalog than OSV) and the first-slice residual risks (unsigned overlay is warn-tier; overlay-entry signing deferred to hardening band)
   4. The blast-radius audit confirms: no `auto_purge` endpoint exists in the aggregator HTTP mux; `corpus-signing.key` is not used as the enrollment key; the aggregator org key is runtime-loaded from self-protected StateDir and never committed; all five PRD §8 guards hold simultaneously at sender, aggregator, and receiver
 
-**Plans**: 7/7 plans complete
+**Plans**: 8/8 plans complete
+
+- [x] 36-08-PLAN.md
 
 - [x] 36-07-PLAN.md
 
@@ -309,4 +311,4 @@ Wave 2 *(blocked on Wave 1)*:
 | 33. Push Client + Aggregator Ingestion + Corroboration + action_hint Fuzz Gate | v1.6.0 | 6/6 | Complete    | 2026-07-06 |
 | 34. Aggregator Fan-out + Outbound SSE + Org Re-sign + Bounded Pool + State Snapshot | v1.6.0 | 4/4 | Complete    | 2026-07-07 |
 | 35. Receive-Side Actuator + Durable Replay Verify + source_count Re-derivation + Receiver Fuzz + Overlay Wiring | v1.6.0 | 7/7 | Complete    | 2026-07-07 |
-| 36. End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit | v1.6.0 | 7/7 | Complete   | 2026-07-08 |
+| 36. End-to-End Two-Machine Containment Proof + THREAT-MODEL + Blast-Radius Audit | v1.6.0 | 8/8 | Complete   | 2026-07-08 |
