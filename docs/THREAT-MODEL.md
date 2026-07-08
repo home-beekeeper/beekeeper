@@ -3,7 +3,7 @@
 **Covers:** v1.0.0 + v1.2.0 (Runtime Hardening) + v1.3.0 (Multi-Harness Hook Enforcement) + v1.4.0 (Adjudicated Corpus, Local Loop) + v1.5.0 (Install Posture, released publicly as v1.1.0) + v1.6.0 (Fleet Push Containment)  
 **Originally published:** 2026-05-29 (v1.0.0, Phase 9 capstone)  
 **Last full codebase audit:** 2026-07-07 (pre-Phase-36 audit; S1/S2 findings, see §15)  
-**Last security remediation:** 2026-07-08 (S1 enrollment identity + S2 rate-limiter ordering + T-36-FP enrollment fingerprint-pin chain, see §15)  
+**Last security remediation:** 2026-07-08 (S1 enrollment identity + S2 rate-limiter ordering + T-36-FP enrollment fingerprint-pin chain + NEW-1 enrollment leaf-chain MITM + NEW-2/CQ-1 allowlist hot-reload/revoke-un-revoke, see §15)  
 **Status:** Published, refreshed for v1.2.0, v1.3.0, v1.4.0, v1.5.0, and v1.6.0; remediated 2026-06-15 and 2026-07-08
 
 This document describes the security properties Beekeeper provides, the
@@ -1536,10 +1536,12 @@ every other enrolled machine in the same fleet. This section documents the
 whole surface honestly, in the same voice as §10-14: name the boundary, name
 what it does and does not protect, credit what a pre-release audit
 (`pre-phase36-audit-2026-07-07`) verified sound, and name every residual that
-remains after the two findings that audit surfaced (S1, S2), plus a third,
-distinct release-blocker the two-machine E2E itself caught (T-36-FP, the
-enrollment fingerprint-pin chain, plan 36-07), were all fixed the same phase
-(Phase 36, 2026-07-08).
+remains after the two findings that audit surfaced (S1, S2); a third, distinct
+release-blocker the two-machine E2E itself caught (T-36-FP, the enrollment
+fingerprint-pin chain, plan 36-07); and a fourth round of one HIGH plus two
+MEDIUM findings a subsequent three-review pass over the Phase 36 diff surfaced
+on the enrollment trust anchor itself (NEW-1/T-36-MITM, NEW-2, CQ-1, plan
+36-08) — all fixed the same phase (Phase 36, 2026-07-08).
 
 **Everything in this section is opt-in.** An operator who never runs
 `beekeeper aggregate serve` and never enrolls a machine has zero fleet-push
@@ -1587,6 +1589,22 @@ the request. Enrollment certificates are valid 365 days; there is no CRL or
 OCSP for them, so revocation is app-layer only (`Store.IsRevoked`, reloaded
 every 5 seconds from `beekeeper aggregate revoke`'s on-disk writes, union-only
 so a stale read can never un-revoke a machine).
+`Store.AddIfAbsentOrRevoked` deliberately still lets a *revoked* CommonName
+supersede its own record with a fresh active one on re-enrollment (revocation
+is not a permanent identity ban at the store layer) — which meant, until this
+phase's follow-up fix, that a revoked machine that still held the shared
+enrollment token could simply re-enroll and un-revoke itself, because the CN
+allowlist itself had no way to shrink at runtime (`aggregate allow` only ever
+grew it, loaded once at `Start()`). This is **NEW-2/CQ-1**, closed the same
+phase (see "Findings fixed this phase"): `beekeeper aggregate revoke` now also
+removes the CommonName from the allowlist, and the allowlist hot-reloads on
+the same 5-second ticker as the revocation reload (`Allowlist.Reload`,
+replace — not union-only — semantics, so a removed CN actually disappears from
+a running aggregator's in-memory allowlist). A revoked machine can therefore
+no longer re-enroll until an operator explicitly runs `aggregate allow
+<machine-cn>` again. Rotating the shared enrollment token itself, for a fully
+compromised fleet, remains an operator responsibility and is not automated by
+either fix (residual, see below).
 
 **2. The aggregator org-signing key as a single-point fan-out root.** Every
 envelope the aggregator fans out — whether freshly pushed or replayed from
@@ -1624,23 +1642,40 @@ and is named here as a distinct residual (see below), not conflated with it.
 *How the pin actually validates, mechanically:* the aggregator's TLS listener
 (`buildTLSConfig`, `internal/aggregate/server.go`) presents a two-cert chain
 on every handshake — the issued serving leaf **and** the org CA, in that
-order — and the enrollment client (`buildEnrollmentTLSConfig`,
-`internal/corpus/enroll_flow.go`) checks the operator-confirmed fingerprint
-against every cert in the presented chain, so it matches the CA entry even
+order. The enrollment client (`buildEnrollmentTLSConfig`,
+`internal/corpus/enroll_flow.go`) first finds which presented cert's SPKI
+fingerprint matches the operator-confirmed value — the org CA entry, even
 though the serving leaf carries its own, different keypair
-(`GenerateServingCert` mints a fresh Ed25519 key per invocation). This was
-**not** always true: the two-machine E2E (36-04) first drove the real,
-distinct-CA-and-serving-cert path and caught that the listener presented the
-serving leaf only, which meant a CA-fingerprint-pinned client could never
-find a match against any real (non-self-signed-single-cert) deployment — a
-release-blocker masked by every unit test's self-signed test double (leaf ==
-CA). Fixed the same phase (36-07): the listener now appends the CA to the
-served chain, proven by a distinct-cert regression test and by the E2E
-driving the real CA-fingerprint path with no workaround. The TOFU boundary
-itself is unchanged by this fix — the pin still only protects to the extent
-the operator's out-of-band fingerprint distribution was not itself
-tampered with; this fix makes that pin actually validate the cert the
-operator confirmed, rather than a different one.
+(`GenerateServingCert` mints a fresh Ed25519 key per invocation) — and then
+requires the **leaf** (`rawCerts[0]`, the only cert whose private-key
+possession the TLS handshake itself proves) to cryptographically chain to
+that fingerprint-matched CA (`x509.Certificate.Verify` against a roots pool
+containing only the matched CA). Both checks must pass. This two-part check
+closed **NEW-1/T-36-MITM** (HIGH, fixed this phase — see "Findings fixed this
+phase"): the CA is served unauthenticated at `GET /api/v1/ca.crt`, so any
+on-path attacker can always fetch it; before this fix, VerifyPeerCertificate
+accepted the handshake if the pinned fingerprint matched **any** cert in the
+presented chain, including the CA entry, without ever checking that the leaf
+(the cert the attacker's own TLS session actually held the key for) chained
+to it — so an attacker could present `[attacker-controlled leaf, real CA]`
+and pass, capturing the bearer token and CSR without ever holding the CA's
+private key. Requiring the leaf to verify against the fingerprint-matched CA
+means an attacker can still present the real CA (it's public), but cannot
+produce a leaf that chains to it.
+
+This mechanical check was also, separately, broken the other way in an
+earlier regression the two-machine E2E (36-04) first caught: the listener
+presented the serving leaf only (no CA in the chain at all), so a
+CA-fingerprint-pinned client could never find *any* match against a real
+(non-self-signed-single-cert) deployment — a release-blocker masked by every
+unit test's self-signed test double (leaf == CA). Fixed the same phase
+(36-07): the listener now appends the CA to the served chain, proven by a
+distinct-cert regression test and by the E2E driving the real CA-fingerprint
+path with no workaround. The TOFU boundary itself is unchanged by either fix
+— the pin still only protects to the extent the operator's out-of-band
+fingerprint distribution was not itself tampered with; these fixes make that
+pin actually present the cert the operator confirmed (36-07) and actually
+require key possession of it, not just its presence in the chain (NEW-1).
 
 ### Honest time-to-containment framing
 
@@ -1713,11 +1748,15 @@ established honesty convention:
 | S1 | High | `handleEnroll` was gated only by a single org-wide shared bearer token; `SignCSR` copied the CSR CommonName verbatim with no uniqueness check; `Store.Add` unconditionally overwrote any existing record. One token holder could Sybil-mint N CommonNames or re-enroll (silently un-revoke) a victim's CommonName. | Two-gate enrollment: shared bearer token (coarse, unchanged) **plus** a persisted, operator-maintained CN allowlist (`internal/aggregate/allowlist.go`, `beekeeper aggregate allow <machine-cn>`) gating on `csr.Subject.CommonName` only, never a client-supplied body field. `Store.AddIfAbsentOrRevoked` rejects enrollment for any CommonName that is already active and non-revoked. **CLOSED.** |
 | S2 | High | `handlePush` ran the per-machine rate limit **last**, after signature verification and nonce-insert. One enrolled machine flooding validly-signed, unique-nonce envelopes paid full Ed25519-verify cost per rejected request and grew the in-memory `seenNonces` map unboundedly between prune cycles. | `rateLimiter.Allow(cn)` moved to immediately after the CommonName is established from the verified client certificate — before the enrolled/revoked check, before signature verification, before nonce-insert. A flooding machine is now rejected with `429` at the cheapest possible point in the pipeline. **CLOSED.** |
 | T-36-FP | High | `buildTLSConfig` presented only the issued serving leaf certificate; `aggregate init` advertises the org **CA's** fingerprint for operator confirmation. A CA-fingerprint-pinned enrollment client could never find a match against a real (distinct-cert) deployment — masked by every unit test's self-signed single-cert double (leaf == CA). Caught by the two-machine E2E (36-04) driving the real, distinct-cert path for the first time. | `buildTLSConfig` now appends the CA to the served chain (`[servingLeaf, CA]`), fails closed if the CA PEM has no CERTIFICATE block. Proven by a distinct-cert regression test (config-shape + full handshake via the real `corpus.Enroll` client) and by the E2E now pinning the real CA fingerprint end to end, no workaround. **CLOSED (36-07).** |
+| NEW-1 | High | `VerifyPeerCertificate` accepted the handshake if the pinned fingerprint matched **any** presented cert, including the CA — never checking that `rawCerts[0]` (the leaf whose key possession TLS actually proves) chains to it. Since the CA is served unauthenticated at `GET /api/v1/ca.crt`, an on-path attacker could present `[attacker-leaf, real-CA]`, match on the CA entry, and capture the bearer token + CSR without holding the CA's private key. | The fingerprint-matched cert is now used as the sole root in an `x509.Certificate.Verify` of the leaf (no `DNSName` check — this is a fingerprint pin, not a hostname check). Self-signed single-cert and distinct CA/serving-cert enrollment both still pass; a `[foreign-leaf, real-CA]` handshake is rejected, proven by a negative test that fails if the fix is reverted. **CLOSED (36-08).** |
+| NEW-2 | Medium | `Store.AddIfAbsentOrRevoked` intentionally lets a revoked CommonName supersede its own record on re-enrollment, but `aggregate revoke` never removed the CN from the allowlist — a revoked machine that still held the shared enrollment token could re-enroll and un-revoke itself. | `aggregate revoke` now also removes the CommonName from the allowlist. Proven by an integration test: revoke, then a subsequent re-enroll attempt for that CN is denied 403. **CLOSED (36-08).** |
+| CQ-1 | Medium | The allowlist was loaded once in `Start()`; `aggregate allow`/`aggregate revoke` on a running daemon had no effect until restart, even though the CLI claimed otherwise. NEW-2 and CQ-1 share one fix. | The allowlist now hot-reloads (`Allowlist.Reload`, full replace semantics — unlike the revocation reload's union-only monotonicity) on the same 5-second ticker as the revocation reload. A malformed/unreadable reload leaves the in-memory set unchanged (never widens access). **CLOSED (36-08).** |
 
 ### Residual risks
 
 Consistent with this document's convention of naming every gap rather than
-editing it away, the following residuals remain after the S1/S2 fixes above:
+editing it away, the following residuals remain after the S1/S2/NEW-1/NEW-2/CQ-1
+fixes above:
 
 - **Overlay-entry signing is deferred; unsigned overlay stays warn-tier
   (HARD-01).** A locally-added overlay entry is never treated as a signed,
@@ -1753,11 +1792,22 @@ editing it away, the following residuals remain after the S1/S2 fixes above:
   "trusting nothing from the aggregator" — it trusts the aggregator's org-signed
   identification of *what* was flagged and by how many sources, and nothing
   about *how the aggregator itself thinks that should be enforced*.
+- **The shared enrollment bearer token is not automatically rotated when a
+  machine is revoked.** `aggregate revoke` closes the un-revoke vector by
+  removing the CommonName from the allowlist (NEW-2/CQ-1, above), which is
+  sufficient against a revoked machine that has only its own old credentials.
+  It is **not** sufficient against a fully compromised fleet where an attacker
+  has learned the shared token itself: that attacker can still attempt
+  enrollment under any CommonName an operator has separately allowlisted.
+  Rotating the enrollment token for a suspected fleet-wide compromise remains
+  an explicit operator responsibility (there is no per-machine enrollment
+  secret this phase).
 
-The overall shape of this residual list, post-S1/S2, is exactly the set
-CONTEXT.md anticipated: the two findings the audit rated more serious than the
-roadmap's originally-planned residuals are now closed; what remains is the
+The overall shape of this residual list, post-S1/S2/NEW-1/NEW-2/CQ-1, is
+exactly the set CONTEXT.md anticipated: the findings the audit and the
+subsequent review pass rated more serious than the roadmap's
+originally-planned residuals are now closed; what remains is the
 genuinely-deferred, explicitly out-of-scope-this-phase set (overlay signing,
-CRL/OCSP, durable ingest replay, org-key rotation), each of which trades a
-named, bounded exposure for shipping v1.6.0 now rather than gating it on a
-later hardening band.
+CRL/OCSP, durable ingest replay, org-key rotation, enrollment-token rotation),
+each of which trades a named, bounded exposure for shipping v1.6.0 now rather
+than gating it on a later hardening band.
