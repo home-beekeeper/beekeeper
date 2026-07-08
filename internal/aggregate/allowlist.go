@@ -4,11 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"sync"
-
-	"github.com/home-beekeeper/beekeeper/internal/platform"
 )
 
 // Allowlist is the operator-managed set of CommonNames (CNs) authorized to
@@ -138,9 +135,10 @@ func (a *Allowlist) Reload() error {
 }
 
 // Save marshals the allowlist to the JSON file at a.path as a stable-ordered
-// array (sorted). The file is written owner-only (0600), mirroring Store.Save
-// exactly (T-32-06 pattern) so the allowlist enjoys the same
-// self-protection guarantees as the enrolled-machines registry.
+// array (sorted). The file is written owner-only (0600) via the shared
+// writeOwnerOnlyBytes helper (store.go), the same one Store.Save uses, so the
+// allowlist enjoys the same self-protection guarantees as the enrolled-machines
+// registry (T-32-06 pattern).
 func (a *Allowlist) Save() error {
 	// Collect and sort CNs under lock for a consistent snapshot.
 	a.mu.RLock()
@@ -157,21 +155,8 @@ func (a *Allowlist) Save() error {
 		return fmt.Errorf("aggregate: Allowlist.Save: marshal allowlist: %w", err)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(a.path), 0o700); err != nil {
-		return fmt.Errorf("aggregate: Allowlist.Save: create allowlist directory: %w", err)
+	if err := writeOwnerOnlyBytes(a.path, data); err != nil {
+		return fmt.Errorf("aggregate: Allowlist.Save: %w", err)
 	}
-
-	// Owner-only write, mirroring Store.Save (T-32-06).
-	f, err := os.OpenFile(a.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return fmt.Errorf("aggregate: Allowlist.Save: open %q: %w", a.path, err)
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return fmt.Errorf("aggregate: Allowlist.Save: write allowlist: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("aggregate: Allowlist.Save: close allowlist file: %w", err)
-	}
-	return platform.SetOwnerOnly(a.path)
+	return nil
 }

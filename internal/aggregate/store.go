@@ -99,23 +99,38 @@ func (s *Store) Save() error {
 		return fmt.Errorf("aggregate: Save: marshal enrolled machines: %w", err)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
-		return fmt.Errorf("aggregate: Save: create store directory: %w", err)
+	if err := writeOwnerOnlyBytes(s.path, data); err != nil {
+		return fmt.Errorf("aggregate: Save: %w", err)
+	}
+	return nil
+}
+
+// writeOwnerOnlyBytes writes data to path as an owner-only (0600) file,
+// creating the parent directory (0700) if needed. It is shared by Store.Save
+// and Allowlist.Save (previously duplicated in each) so the two registries'
+// on-disk write discipline can never silently drift apart.
+//
+// This is a non-atomic O_TRUNC write, mirroring the prior duplicated
+// behavior exactly (LOW, plan 36-08-03) — NOT a temp-file-plus-rename. A
+// crash mid-write can leave a truncated file; that risk is unchanged from
+// before this refactor and is out of scope here.
+func writeOwnerOnlyBytes(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("create directory %q: %w", filepath.Dir(path), err)
 	}
 
-	// Owner-only write, mirroring corpus.LoadOrCreateSigningKey (T-32-06).
-	f, err := os.OpenFile(s.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
-		return fmt.Errorf("aggregate: Save: open %q: %w", s.path, err)
+		return fmt.Errorf("open %q: %w", path, err)
 	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		return fmt.Errorf("aggregate: Save: write enrolled machines: %w", err)
+		return fmt.Errorf("write %q: %w", path, err)
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("aggregate: Save: close enrolled machines file: %w", err)
+		return fmt.Errorf("close %q: %w", path, err)
 	}
-	return platform.SetOwnerOnly(s.path)
+	return platform.SetOwnerOnly(path)
 }
 
 // Add inserts a machine into the registry and persists via Save. If a machine with
