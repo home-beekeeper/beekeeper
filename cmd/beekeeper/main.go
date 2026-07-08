@@ -106,6 +106,16 @@ var runFirstResponderFn = func(ctx context.Context, cfg watch.FirstResponderConf
 // it with a capturing stub to assert wiring without a live aggregator.
 var sseSubscribeFn = corpus.SSESubscribe
 
+// fetchAndPinOrgKeyFn is the seam maybeStartSSESubscribe calls to pin the
+// aggregator's org public key (Phase 36, 36-01, SDEF-04 mandatory
+// prerequisite). Mirrors sseSubscribeFn: production code always resolves to
+// corpus.FetchAndPinOrgKey; cmd tests replace it with a capturing stub. Prior
+// to this wiring, corpus.FetchAndPinOrgKey had zero production callers, so
+// the pinned org key was never populated and ReceiveAndActuate rejected
+// every fan-out envelope (fail-closed-safe, but the containment loop could
+// never fire).
+var fetchAndPinOrgKeyFn = corpus.FetchAndPinOrgKey
+
 // maybeStartSSESubscribe starts the outbound long-lived SSE subscribe
 // goroutine — hosted by the persistent `catalogs watch` foreground daemon,
 // which holds ctx for its full Ctrl+C-bounded lifetime — when an aggregator
@@ -113,22 +123,26 @@ var sseSubscribeFn = corpus.SSESubscribe
 //
 // It returns false (no goroutine started, zero HTTP calls) when cfg.Push is
 // nil or cfg.Push.AggregatorURL is empty — the same PUSH-02-style no-op gate
-// used by pushNewlyConfirmedMalicious (catalogs_daemon.go). This function
-// performs no outbound network I/O of its own beyond resolving path
-// defaults; SSESubscribe/sseSubscribeFn owns the actual connection.
+// used by pushNewlyConfirmedMalicious (catalogs_daemon.go). Beyond resolving
+// path defaults, the only outbound network I/O this function performs
+// directly (rather than delegating to sseSubscribeFn's long-lived
+// connection) is the one-time fetchAndPinOrgKeyFn call described below;
+// SSESubscribe/sseSubscribeFn owns the actual long-lived SSE connection.
 //
 // The onEvent closure passed to sseSubscribeFn replaces the Phase 34
 // transport-only stub (T-34-16): it calls ReceiveAndActuate, the real
 // fail-closed verify+actuate pipeline (Phase 35). The durable replay-defense
 // nonce store (plan 35-01) is opened ONCE here, for this daemon's full
 // Ctrl+C-bounded lifetime, and closed on ctx.Done — never open/close
-// per-envelope (35-RESEARCH.md Pitfall 3). If the nonce store cannot be
-// opened, or the pinned org public key cannot be loaded, the failure is
-// logged and the SSE stream still starts, but ReceiveAndActuate's own
-// fail-closed guards (VerifyEnvelopeSignature returns false when the key is
-// empty; the explicit NonceStore==nil check) make every received envelope
-// reject rather than silently skip verification — this stays fail-closed
-// without crashing the watch loop.
+// per-envelope (35-RESEARCH.md Pitfall 3). The pinned org public key
+// (fetchAndPinOrgKeyFn, Phase 36 36-01) is also fetched ONCE here, before the
+// SSE stream begins. If the nonce store cannot be opened, the org key cannot
+// be pinned, or the pinned org public key cannot be loaded back from disk,
+// the failure is logged and the SSE stream still starts, but
+// ReceiveAndActuate's own fail-closed guards (VerifyEnvelopeSignature
+// returns false when the key is empty; the explicit NonceStore==nil check)
+// make every received envelope reject rather than silently skip
+// verification — this stays fail-closed without crashing the watch loop.
 func maybeStartSSESubscribe(ctx context.Context, cfg config.Config) bool {
 	if cfg.Push == nil || cfg.Push.AggregatorURL == "" {
 		return false
@@ -165,6 +179,16 @@ func maybeStartSSESubscribe(ctx context.Context, cfg config.Config) bool {
 	}
 	if cfg.Push.OrgSigningPublicKeyPath != "" {
 		pushCfg.OrgSigningPublicKeyPath = cfg.Push.OrgSigningPublicKeyPath
+	}
+
+	// Pin the aggregator's org public key ONCE per daemon start, before the
+	// SSE stream begins, so the org-key read below (and ReceiveAndActuate's
+	// signature verify) has a key to load. Fail-soft: a fetch error is logged
+	// and the subscribe still proceeds — ReceiveAndActuate's own fail-closed
+	// guards (VerifyEnvelopeSignature returns false when the key is empty)
+	// reject every envelope rather than silently skip verification.
+	if pinErr := fetchAndPinOrgKeyFn(ctx, pushCfg); pinErr != nil {
+		fmt.Fprintf(os.Stderr, "beekeeper: catalogs watch: sse subscribe: pin org key: %v\n", pinErr)
 	}
 
 	// Open the durable nonce store ONCE for this daemon's lifetime and close
