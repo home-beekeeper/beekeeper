@@ -120,8 +120,42 @@ func (s *Store) Save() error {
 
 // Add inserts a machine into the registry and persists via Save. If a machine with
 // the same MachineID already exists, it is overwritten.
+//
+// Add is retained for internal callers that intentionally supersede a record
+// (e.g. ReloadRevocations' in-process bookkeeping). handleEnroll — the only
+// caller that processes an untrusted, externally-submitted enrollment — MUST
+// use AddIfAbsentOrRevoked instead, so a re-enrollment of an already-active
+// CommonName can never silently overwrite/un-revoke an existing record
+// (S1 identity-takeover fix, D-01, T-36-S1b).
 func (s *Store) Add(m EnrolledMachine) error {
 	s.mu.Lock()
+	s.machines[m.MachineID] = m
+	s.mu.Unlock()
+	return s.Save()
+}
+
+// errActiveEnrollmentExists is returned by AddIfAbsentOrRevoked when the
+// target MachineID already has an active (non-revoked) record. Callers
+// (handleEnroll) map this to a 409 Conflict response with zero state
+// mutation — the S1 identity-takeover fix (D-01, T-36-S1b).
+var errActiveEnrollmentExists = fmt.Errorf("aggregate: an active (non-revoked) enrollment already exists for this MachineID")
+
+// AddIfAbsentOrRevoked inserts m into the registry and persists via Save,
+// UNLESS an existing record for m.MachineID is present AND active
+// (RevokedAt == nil) — in which case it returns errActiveEnrollmentExists
+// and leaves the store completely unchanged (no lock-then-write of any
+// kind). A revoked existing record, or no existing record at all, is
+// superseded exactly like Add.
+//
+// This is the store-level half of the S1 fix (D-01): it closes the
+// identity-takeover primitive regardless of which enrollment-identity gate
+// (allowlist, per-machine secret, etc.) is chosen at the handler level.
+func (s *Store) AddIfAbsentOrRevoked(m EnrolledMachine) error {
+	s.mu.Lock()
+	if existing, ok := s.machines[m.MachineID]; ok && existing.RevokedAt == nil {
+		s.mu.Unlock()
+		return errActiveEnrollmentExists
+	}
 	s.machines[m.MachineID] = m
 	s.mu.Unlock()
 	return s.Save()

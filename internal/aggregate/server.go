@@ -42,6 +42,16 @@ type server struct {
 	rateLimiter *machineRateLimiter // per-machine token-bucket rate limit (O-2)
 	seenNonces  *seenNonceSet       // in-memory replay defense (O-4)
 
+	// allowlist is the operator-managed CN allowlist (S1 fix, D-01,
+	// T-36-S1) — the second, fine-grained enrollment gate consulted in
+	// handleEnroll alongside the shared bearer token. Loaded once in Start
+	// from cfg.AllowlistPath. A nil allowlist SKIPS this gate entirely —
+	// production `aggregate serve` always sets cfg.AllowlistPath so this is
+	// never nil at runtime; unit-test harnesses that leave it nil
+	// (startAggServer) intentionally exercise handleEnroll's other gates
+	// without needing to pre-populate an allowlist file.
+	allowlist *Allowlist
+
 	// orgSigningKey is the aggregator's org-level Ed25519 signing key, loaded
 	// (or generated once) at Start() from cfg.OrgSigningKeyPath. Used to
 	// re-sign fan-out envelopes (AGG-05) and served (public half only) via
@@ -185,6 +195,24 @@ func Start(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("aggregate: load enrolled-machines store: %w", err)
 	}
 
+	// S1 fix (D-01, T-36-S1): load the operator-managed CN allowlist,
+	// production `aggregate serve` ALWAYS supplies a non-empty
+	// cfg.AllowlistPath (cmd/beekeeper/aggregate.go), so this is loaded
+	// unconditionally here — an absent/never-populated file loads as an
+	// empty (deny-all) allowlist, not an error (fail-closed by default).
+	// A caller (e.g. a unit-test harness constructing *server directly,
+	// bypassing Start) that leaves cfg.AllowlistPath empty gets a non-nil,
+	// empty allowlist here too — but that path never runs; see the
+	// allowlist field's doc comment for why direct-construction test
+	// harnesses instead leave s.allowlist nil to skip the gate.
+	var allowlist *Allowlist
+	if cfg.AllowlistPath != "" {
+		allowlist, err = LoadAllowlist(cfg.AllowlistPath)
+		if err != nil {
+			return fmt.Errorf("aggregate: load allowlist: %w", err)
+		}
+	}
+
 	// Load (or generate once) the aggregator's org-level Ed25519 signing key
 	// (AGG-05, Gap 1/2). Reuses corpus.LoadOrCreateSigningKey directly rather
 	// than reimplementing create-if-absent + owner-only-permissions handling.
@@ -203,6 +231,7 @@ func Start(ctx context.Context, cfg Config) error {
 		rateLimiter:   newMachineRateLimiter(defaultPushRate, defaultPushBurst),
 		seenNonces:    newSeenNonceSet(),
 		orgSigningKey: orgPriv,
+		allowlist:     allowlist,
 	}
 	// subscribers (AGG-05/AGG-06) depends on orgSigningKey and store having
 	// already been loaded above — constructed as a separate field assignment
@@ -327,8 +356,24 @@ func (s *server) handleGetCACert(w http.ResponseWriter, _ *http.Request) {
 // handleEnroll signs a CSR submitted by an enrolling machine, records the machine
 // in the enrolled-machines store, and returns the issued leaf cert + CA cert PEM.
 //
-// Authentication: Authorization: Bearer <cfg.EnrollmentToken> (constant-time compare).
-// A wrong or absent token returns 401 with zero state mutation (fail-closed, T-32-14).
+// Authentication is a TWO-GATE flow (S1 fix, D-01, T-36-S1):
+//  1. Authorization: Bearer <cfg.EnrollmentToken> (constant-time compare) — the
+//     coarse gate: proves the caller has org access at all. A wrong or absent
+//     token returns 401 with zero state mutation (fail-closed, T-32-14).
+//  2. The operator-managed CN allowlist (s.allowlist), keyed on
+//     csr.Subject.CommonName — the CERTIFICATE-BOUND identity, never the
+//     client-supplied req.MachineID body field (T-36-S1c) — the fine gate:
+//     proves the caller is THIS specific authorized machine. A nil allowlist
+//     (unit-test harnesses that construct *server directly) skips this gate;
+//     production `aggregate serve` always sets s.allowlist (Start), so an
+//     empty allowlist denies every enrollment by default (fail-closed).
+//     A CN not on a non-nil allowlist returns 403 with zero state mutation.
+//
+// Independent of both gates, the store write uses AddIfAbsentOrRevoked (not
+// Add): re-enrolling an already-active (non-revoked) CommonName returns 409
+// with the existing record left completely untouched — closing the
+// identity-takeover primitive (T-36-S1b) regardless of which gate above let
+// the request through.
 //
 // Request body (JSON): {"csr_pem": "...", "machine_id": "..."}
 // Response body (JSON): {"cert_pem": "...", "ca_cert_pem": "..."}
@@ -384,6 +429,27 @@ func (s *server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Machine identity for BOTH the allowlist gate and the store record is
+	// derived ONLY from the CSR's cryptographically-bound CommonName — never
+	// from the client-supplied req.MachineID body field (T-36-S1c). A
+	// request-body override for identity that matters would let an
+	// attacker decouple the stored/gated identity from the cert the machine
+	// actually receives.
+	machineID := csr.Subject.CommonName
+
+	// S1 fix, fine-grained gate (D-01, T-36-S1): a non-nil allowlist denies
+	// any CommonName not explicitly pre-authorized by the operator via
+	// `beekeeper aggregate allow <machine-cn>`. This check runs BEFORE
+	// SignCSR — a rejected request produces zero state change (no cert
+	// issued, no store write). A nil allowlist (unit-test harnesses that
+	// construct *server directly) skips this gate entirely.
+	if s.allowlist != nil && !s.allowlist.Allowed(machineID) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, `{"error":"machine CommonName is not on the enrollment allowlist"}`)
+		return
+	}
+
 	// Sign the CSR with the org CA (fail-closed on error).
 	leafDER, err := SignCSR(block.Bytes, s.caCertDER, s.caPriv, machineValidityDays)
 	if err != nil {
@@ -394,24 +460,29 @@ func (s *server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	}
 	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
 
-	// Determine the machine ID: body field takes precedence; fall back to CSR CommonName.
-	machineID := req.MachineID
-	if machineID == "" {
-		machineID = csr.Subject.CommonName
-	}
-
 	// Hex-encode the CSR public key for the store record.
 	pubKeyHex := ""
 	if pubDER, err := x509.MarshalPKIXPublicKey(csr.PublicKey); err == nil {
 		pubKeyHex = hex.EncodeToString(pubDER)
 	}
 
-	// Record the enrollment in the store (fail-closed: error → 500, no partial state).
-	if err := s.store.Add(EnrolledMachine{
+	// Record the enrollment in the store using AddIfAbsentOrRevoked (S1 fix,
+	// D-01, T-36-S1b): re-enrolling an already-active (non-revoked)
+	// CommonName is rejected 409 with the existing record left completely
+	// untouched — no silent overwrite/un-revoke of a victim's enrollment.
+	// A revoked CN, or a CN with no existing record, is accepted exactly
+	// like the old unconditional Add.
+	if err := s.store.AddIfAbsentOrRevoked(EnrolledMachine{
 		MachineID:    machineID,
 		PublicKeyHex: pubKeyHex,
 		EnrolledAt:   time.Now().UTC(),
 	}); err != nil {
+		if err == errActiveEnrollmentExists {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = fmt.Fprint(w, `{"error":"an active enrollment already exists for this machine CommonName"}`)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = fmt.Fprint(w, `{"error":"store write failed"}`)
