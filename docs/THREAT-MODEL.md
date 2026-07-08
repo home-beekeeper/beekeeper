@@ -93,6 +93,10 @@ build + Sigstore pipeline (see Section 2).
 | Agent tool-call intake (`beekeeper check` stdin) | High | 1MB oversize probe, bounded JSON decode, 8s exec deadline, 256MB cap, top-level panic-recover. Every path fails **closed** |
 | MCP gateway listener (`127.0.0.1:7837`) | High | constant-time bearer auth, 1MB body cap, bounded JSON-RPC parser (fuzzed), echo-back `id` correlation, token stripped before upstream. **`--bind 0.0.0.0` exposes it over plaintext HTTP, see §8** |
 | Sensitive-path runtime reads (`~/.ssh`, `.env`, MCP dirs) | High | SPATH blocklist applied **after** the allowlist overlay (most-restrictive-wins) so an allowlist cannot downgrade a credential-read block, see §11 |
+| Fleet-push enrollment (`POST /api/v1/enroll`, v1.6.0, opt-in) | High | Two-gate: shared bearer token + operator CN allowlist; reject re-enroll of an active CommonName (S1, fixed). **The enrollment secret is the root of fleet identity issuance**, see §15 |
+| Fleet-push ingest (`POST /api/v1/push`, v1.6.0, opt-in) | High | mTLS identity, signature verify, rate-limited before verify/nonce-insert (S2, fixed), corroboration-before-enforce unchanged on the receiver, see §15 |
+| Org-key distribution (`GET /api/v1/org-key`, v1.6.0, opt-in) | High | mTLS; TOFU-pinned per machine on first fetch. **The org key is a single-point fan-out root with no change-detection on re-pin**, see §15 |
+| Fleet-push fan-out (`GET /api/v1/events`, `GET /api/v1/state`, v1.6.0, opt-in) | High | mTLS; every envelope re-signed by the org key before delivery; receiver re-derives enforcement tier locally, never trusting the asserted `confidence_tier`, see §15 |
 | Per-harness config-file installers (15 targets) | Medium | merge-not-clobber, per-target 0600 backup, atomic temp+rename, foreign-script preservation, user privileges only, see §10 |
 | Project/env config layer (`fail_mode`, `self_catalog.*`) | Medium | merged above user config and reaches every decision. A project-local `fail_mode:open` relaxes fail-closed; see §8 |
 | Policy file injection | Medium | `policyloader.ValidateSchema` rejects unknown fields and `exec` actions |
@@ -862,6 +866,24 @@ gate is not designed to detect content-level tampering of individual entries.
 **Summary:** sanity bounds = anti-bulk-anomaly first line of defense; corroboration
 + signatures = anti-individual-entry-tampering second line of defense. These are
 complementary layers, not alternatives.
+
+#### Destructive Actions Are Unrepresentable in the Fleet-Push Envelope (v1.6.0)
+
+`auto_purge` (or any action other than `watch_and_block`) cannot be carried by
+a fleet-push envelope, and this is enforced independently at all three tiers a
+push envelope crosses, not by a single check any one tier could get wrong: the
+sender has no constructor path that builds an envelope with any
+`ActionHint` other than `watch_and_block` (a compile-time guard — no
+purge-shaped `ActionHint` value exists anywhere under `internal/corpus`); the
+aggregator's ingest handler rejects any envelope whose `action_hint` is not
+exactly `watch_and_block` before any other processing; and the receiver's
+actuator performs the identical string-equality rejection independently,
+so a compromised or buggy aggregator cannot smuggle a destructive action past
+the receiver by forwarding one anyway. There is no `auto_purge` (or any purge)
+endpoint in the aggregator's HTTP mux at all — see §15 for the full route list.
+All three checks are standing CI gates (source-grep and adversarial unit
+tests), not one-time review. See §15 "Fleet Push Containment" for the full
+network-surface trust model this sits inside.
 
 ---
 
