@@ -2,6 +2,7 @@ package aggregate
 
 import (
 	"sync"
+	"time"
 
 	"golang.org/x/time/rate"
 )
@@ -62,4 +63,27 @@ func (m *machineRateLimiter) Allow(machineID string) bool {
 	m.mu.Unlock()
 
 	return l.Allow()
+}
+
+// AllowAt is the deterministic, wall-clock-free sibling of Allow (D-06):
+// it reports whether a request from machineID at the explicit instant now
+// may proceed under its per-machine token bucket, consuming a token if so.
+// It shares the exact same lazy-create/lookup path and per-CN limiter map as
+// Allow — calling Allow then AllowAt for the same machineID operates on one
+// bucket — so tests can assert the burst boundary purely from the time.Time
+// values they pass in, with zero CPU-scheduling jitter.
+//
+// AllowAt is test-only. Production code (handlePush) MUST continue calling
+// Allow, which uses time.Now() via rate.Limiter.Allow(); do not thread
+// AllowAt into the production handler.
+func (m *machineRateLimiter) AllowAt(machineID string, now time.Time) bool {
+	m.mu.Lock()
+	l, ok := m.limiters[machineID]
+	if !ok {
+		l = rate.NewLimiter(m.rps, m.burst)
+		m.limiters[machineID] = l
+	}
+	m.mu.Unlock()
+
+	return l.AllowN(now, 1)
 }

@@ -3,6 +3,7 @@ package aggregate
 import (
 	"sync"
 	"testing"
+	"time"
 )
 
 // TestRateLimiterBurstThenDeny pins O-2 (locked): 1 request/sec sustained,
@@ -83,5 +84,76 @@ func TestRateLimiterDefaults(t *testing.T) {
 	}
 	if defaultPushBurst != 5 {
 		t.Fatalf("defaultPushBurst = %d, want 5", defaultPushBurst)
+	}
+}
+
+// TestMachineRateLimiterAllowAtDeterministic (D-06) drives AllowAt with
+// explicit, monotonically-advancing time.Time values — zero wall-clock
+// dependence — and asserts the exact burst boundary: defaultPushBurst calls
+// at the SAME instant t0 succeed, the next call at that same instant t0
+// fails (bucket empty), and a call one second later (one token refilled at
+// the locked 1 rps) succeeds again.
+func TestMachineRateLimiterAllowAtDeterministic(t *testing.T) {
+	rl := newMachineRateLimiter(defaultPushRate, defaultPushBurst)
+	t0 := time.Date(2026, 7, 8, 12, 0, 0, 0, time.UTC)
+
+	for i := 0; i < defaultPushBurst; i++ {
+		if !rl.AllowAt("m1", t0) {
+			t.Fatalf("AllowAt(\"m1\", t0) call %d = false, want true (within burst)", i+1)
+		}
+	}
+	if rl.AllowAt("m1", t0) {
+		t.Fatalf("AllowAt(\"m1\", t0) call %d (post-burst, same instant) = true, want false (bucket empty)", defaultPushBurst+1)
+	}
+
+	// One second later, at 1 rps exactly one token has refilled.
+	t1 := t0.Add(1 * time.Second)
+	if !rl.AllowAt("m1", t1) {
+		t.Fatalf("AllowAt(\"m1\", t0+1s) = false, want true (one token refilled at 1 rps)")
+	}
+	// The refilled token is now consumed; immediately re-asking at the same
+	// t1 instant must fail again.
+	if rl.AllowAt("m1", t1) {
+		t.Fatalf("AllowAt(\"m1\", t0+1s) second call at same instant = true, want false (token already consumed)")
+	}
+}
+
+// TestMachineRateLimiterPerCNIsolation (D-06) proves AllowAt shares the
+// per-CN isolation contract with Allow: exhausting one CN's bucket at a
+// fixed instant never throttles a second, distinct CN's independent bucket.
+func TestMachineRateLimiterPerCNIsolation(t *testing.T) {
+	rl := newMachineRateLimiter(defaultPushRate, defaultPushBurst)
+	t0 := time.Date(2026, 7, 8, 12, 0, 0, 0, time.UTC)
+
+	for i := 0; i < defaultPushBurst; i++ {
+		if !rl.AllowAt("cn-a", t0) {
+			t.Fatalf("AllowAt(\"cn-a\", t0) call %d = false, want true (within burst)", i+1)
+		}
+	}
+	if rl.AllowAt("cn-a", t0) {
+		t.Fatalf("AllowAt(\"cn-a\", t0) post-burst = true, want false (bucket exhausted)")
+	}
+
+	if !rl.AllowAt("cn-b", t0) {
+		t.Fatalf("AllowAt(\"cn-b\", t0) first call = false, want true (cn-b's bucket is unaffected by cn-a's exhaustion)")
+	}
+}
+
+// TestMachineRateLimiterAllowAndAllowAtShareBucket proves AllowAt shares the
+// same per-CN limiter map as Allow: calling Allow (wall-clock) to exhaust a
+// CN's burst, then immediately calling AllowAt for the same CN at the
+// current instant, observes the already-exhausted bucket rather than a
+// fresh one.
+func TestMachineRateLimiterAllowAndAllowAtShareBucket(t *testing.T) {
+	rl := newMachineRateLimiter(defaultPushRate, defaultPushBurst)
+
+	for i := 0; i < defaultPushBurst; i++ {
+		if !rl.Allow("m1") {
+			t.Fatalf("Allow(\"m1\") call %d = false, want true (within burst)", i+1)
+		}
+	}
+
+	if rl.AllowAt("m1", time.Now()) {
+		t.Fatalf("AllowAt(\"m1\", now) immediately after Allow-exhausted burst = true, want false (shared bucket)")
 	}
 }
