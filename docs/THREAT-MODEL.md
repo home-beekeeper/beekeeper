@@ -37,7 +37,7 @@ CI pipeline or developer workstation.
 8. [Known Gaps and Explicit Non-Defenses](#8-known-gaps-and-explicit-non-defenses)
 9. [Declarative Policy Overlay: Escape Hatch and Known Limitations](#9-declarative-policy-overlay-escape-hatch-and-known-limitations)
 10. [Multi-Harness Hook Enforcement (v1.3.0)](#10-multi-harness-hook-enforcement-v130)
-11. [Runtime Hardening (v1.2.0): SPATH, CORR, and install posture (v1.1.0)](#11-runtime-hardening-v120-spath-corr-and-install-posture-v110)
+11. [Runtime Hardening (v1.2.0): SPATH, CORR, and install posture (v1.5.0)](#11-runtime-hardening-v120-spath-corr-and-install-posture-v150)
 12. [First-Responder Quarantine and Catalog-to-Sentry Targeting (v1.3.0)](#12-first-responder-quarantine-and-catalog-to-sentry-targeting-v130-post-ship)
 13. [Adjudicated Corpus (Local Loop) (v1.4.0)](#13-adjudicated-corpus-local-loop-v140)
 14. [Security Remediation (2026-06-15)](#14-security-remediation-2026-06-15)
@@ -1144,13 +1144,14 @@ Hermes fail-OPEN class are restated as known gaps in §8.
 
 ---
 
-## 11. Runtime Hardening (v1.2.0): SPATH, CORR, and install posture (v1.1.0)
+## 11. Runtime Hardening (v1.2.0): SPATH, CORR, and install posture (v1.5.0)
 
 v1.2.0 tightened the policy engine and added runtime sensitive-path enforcement.
 These controls were not present in the v1.0.0 model. The package-manager nudge
-that v1.2.0 originally shipped here was removed in v1.1.0 "Install Posture" and
-replaced by the tool-agnostic install-posture warn layer described at the end of
-this section (see also [install-posture.md](install-posture.md)).
+that v1.2.0 originally shipped here was removed in v1.5.0 "Install Posture"
+(released publicly as v1.1.0) and replaced by the tool-agnostic install-posture
+layer described at the end of this section (see also
+[install-posture.md](install-posture.md)).
 
 ### SPATH: Sensitive-Path Runtime Enforcement
 
@@ -1230,26 +1231,63 @@ anti-poisoning guards protect this stronger escalation:
 > These discrepancies are disclosed here rather than silently
 > edited so the audit trail is honest.
 
-### Install posture: package-install hardening (v1.1.0)
+### Install posture: package-install hardening (v1.5.0)
 
-Install posture replaced the v1.2.0 package-manager nudge. At the agent pre-exec
-hook it evaluates three tool-agnostic structural rules on every package install
+Install posture replaced the v1.2.0 package-manager nudge, then grew from a
+single warn layer into a three-layer model across the v1.5.0 milestone
+(GSD Phases 26-31; publicly released as v1.1.0). This subsection was stale at
+the original v1.1.0-era single-layer description; it is refreshed here to
+cover all three layers as shipped.
+
+**Layer 1 (hook enforcement).** At the agent pre-exec hook, three tool-agnostic
+structural rules evaluate every package install
 (`internal/check/posture_adapter.go`, rules in `internal/posture` and
 `internal/policy`): release age (a first-publish younger than 24 hours),
 lifecycle install scripts, and git or remote-URL dependencies. All three **warn
 by default and fail soft**: an unknown answer (a registry timeout, a missing
 publish timestamp) warns rather than blocks, so a slow or offline check never
-stops a legitimate install. An operator can opt an individual rule up to block
-with `beekeeper posture enforce <rule> --block`; the unknown / fail-soft path
-still warns even under block. The checks are the same regardless of which package
+stops a legitimate install. The checks are the same regardless of which package
 manager the agent reaches for, and they exec only fixed argv with never-panic,
-overflow-guarded file scanners.
+overflow-guarded file scanners. `SENTRY-009` extends observation past the hook:
+the Sentry layer records `sentry_install_observed` audit records for
+package-manager installs a monitored process spawns even outside a hooked
+harness, or run directly by a person in a terminal — detection-only, it never
+evaluates posture or blocks, it only makes an install visible that the hook
+could not intercept.
 
-Posture is a warn layer, not part of the exit-2 block set. The hook's exit-2
-blocks are the corroborated-malicious catalog decision (CORR) and the
-sensitive-path read (SPATH); install posture adds a fail-soft warn on top, never
-an exit-2 deny by default (see [install-posture.md](install-posture.md) for the
-canonical enforcement boundary).
+**Layer 2 (`beekeeper posture` read-only view).** `beekeeper posture` prints a
+side-by-side comparison of each detected package manager's own configuration
+(`.npmrc`, `pnpm-workspace.yaml`, `bunfig.toml`) against the posture Beekeeper
+enforces at the hook, naming any gap the package manager's own defaults leave
+open. The view is strictly read-only and machine-wide: it never writes
+configuration, proven by a byte-for-byte unchanged-after-run test over fixture
+config files (IPVIEW-02). The same comparison appears as a read-only card in
+the `beekeeper dashboard` TUI.
+
+**Layer 3 (scoped override + per-rule severity).** An operator can opt an
+individual rule up from warn to block with `beekeeper posture enforce <rule>
+--block` (IPOVR-03); the unknown / fail-soft path still warns even under
+block, so a registry outage never blocks an install regardless of the opt-up.
+Per-rule opt-up flows **tighten-only** from untrusted (project/env) config
+layers — a project layer may raise a rule to block but can never lower one,
+mirroring the fail-mode relaxation refusal in §14 finding #4. Separately, an
+operator can grant a **posture-scoped** exception with `beekeeper posture
+allow <package> --once` or `--always --reason "…"` (IPOVR-01/02): this allow
+only silences the posture warn for the named package and is stored in its own
+allow list, distinct from the general `package_allowlist` (§9). It can never
+downgrade a catalog or corroboration malware block for the same package — a
+posture allow and a catalog block are independent decisions, and the catalog
+block always wins. Each override writes a distinct `posture_override` audit
+record carrying the action taken (`allow_once`, `allow_always`,
+`enforce_block`, `enforce_warn`) for the audit trail.
+
+Posture remains a warn layer, not part of the exit-2 block set, except where a
+rule has been explicitly opted up to block. The hook's exit-2 blocks are the
+corroborated-malicious catalog decision (CORR) and the sensitive-path read
+(SPATH); install posture adds a fail-soft warn (or an operator-opted-up block)
+on top, never an exit-2 deny by default (see
+[install-posture.md](install-posture.md) for the canonical enforcement
+boundary).
 
 **Known limitation (see §8 "Zero-Day Agent Tool-Call Semantics"):** install
 *parsing* is fail-open for invocation forms the parser does not recognize.
