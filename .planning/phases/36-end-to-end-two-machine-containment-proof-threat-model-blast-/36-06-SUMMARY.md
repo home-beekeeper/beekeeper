@@ -101,3 +101,12 @@ None — docs-only change, no external service configuration required.
 ---
 *Phase: 36-end-to-end-two-machine-containment-proof-threat-model-blast-*
 *Completed: 2026-07-08*
+
+## Self-Check: PASSED
+
+- FOUND: `docs/THREAT-MODEL.md`
+- FOUND: `.planning/phases/36-end-to-end-two-machine-containment-proof-threat-model-blast-/36-06-SUMMARY.md`
+- FOUND commit `05a9d82` (Task 1: section 15)
+- FOUND commit `e823117` (Task 2: section 1 + section 8)
+- FOUND commit `0497caa` (Task 3: section 11 refresh)
+- FOUND commit `f4a002b` (SUMMARY.md + REQUIREMENTS.md)
