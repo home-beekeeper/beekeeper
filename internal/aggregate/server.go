@@ -140,11 +140,33 @@ func loadTLSConfig(cfg Config) (*tls.Config, error) {
 // still requiring that any presented cert chains to the org CA. Protected
 // routes (GET /api/v1/whoami; phase-33 push) are further gated by
 // requireClientCert middleware.
+//
+// Presented chain (36-07 fix, gap_closure): `aggregate init` advertises the
+// ORG CA'S SPKI fingerprint for the operator to confirm out-of-band, and
+// corpus.buildEnrollmentTLSConfig's VerifyPeerCertificate loops over every
+// cert in the PRESENTED chain looking for that fingerprint. Before this fix,
+// tls.X509KeyPair's Certificate field contained ONLY the issued serving leaf
+// (a distinct Ed25519 keypair from the CA — see GenerateServingCert), so a
+// CA-fingerprint-pinned enrollment client could never find a match against a
+// real (distinct-cert) deployment; it was masked everywhere by tests using a
+// self-signed single cert where leaf == CA. Appending the CA's DER to
+// cert.Certificate makes the handshake present [servingLeaf, CA], which the
+// client's existing loop already handles — no client-side change needed.
 func buildTLSConfig(caCertPEM, servingCertPEM, servingKeyPEM []byte) (*tls.Config, error) {
 	cert, err := tls.X509KeyPair(servingCertPEM, servingKeyPEM)
 	if err != nil {
 		return nil, fmt.Errorf("aggregate: load serving cert/key pair: %w", err)
 	}
+
+	// Append the org CA's DER to the presented chain (36-07 fix): the serving
+	// leaf alone does not let a CA-fingerprint-pinned enrollment client find a
+	// match. Fail closed if caCertPEM has no CERTIFICATE block — an aggregator
+	// must never start serving TLS without its CA in the chain.
+	caBlock, _ := pem.Decode(caCertPEM)
+	if caBlock == nil || caBlock.Type != "CERTIFICATE" {
+		return nil, fmt.Errorf("aggregate: buildTLSConfig: CA cert PEM has no CERTIFICATE block")
+	}
+	cert.Certificate = append(cert.Certificate, caBlock.Bytes)
 
 	pool := x509.NewCertPool()
 	if !pool.AppendCertsFromPEM(caCertPEM) {
