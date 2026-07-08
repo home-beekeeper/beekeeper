@@ -142,3 +142,9 @@ All Phase 36 review findings (S1, S2, T-36-FP from the original audit; NEW-1, NE
 ---
 *Phase: 36-end-to-end-two-machine-containment-proof-threat-model-blast-*
 *Completed: 2026-07-08*
+
+## Self-Check: PASSED
+
+All 9 modified/created files verified present on disk; all 4 task commits
+(`c2f250f`, `f3972f4`, `7c5a1a7`, `e0a2021`) plus the plan-metadata commit
+(`6675761`) verified present in git history.
