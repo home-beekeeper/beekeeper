@@ -3,14 +3,18 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/home-beekeeper/beekeeper/internal/catalog"
+	"github.com/home-beekeeper/beekeeper/internal/config"
+	"github.com/home-beekeeper/beekeeper/internal/corpus"
 	"github.com/home-beekeeper/beekeeper/internal/scan"
 )
 
@@ -346,4 +350,139 @@ func writeJSON(t *testing.T, path string, v any) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatalf("WriteFile %q: %v", path, err)
 	}
+}
+
+// TestMaybeStartSSESubscribePinsOrgKey (Phase 36, 36-01, SDEF-04 mandatory
+// prerequisite): corpus.FetchAndPinOrgKey previously had zero production
+// callers, so the receiving daemon's pinned org public key was never
+// populated and ReceiveAndActuate rejected every fan-out envelope
+// (fail-closed-safe, but the containment loop could never fire).
+// maybeStartSSESubscribe must invoke fetchAndPinOrgKeyFn exactly once, with
+// the resolved pushCfg, before sseSubscribeFn starts the SSE stream — and a
+// fetch error must be fail-soft (logged, not fatal): sseSubscribeFn must
+// still be invoked and the function must still return true.
+func TestMaybeStartSSESubscribePinsOrgKey(t *testing.T) {
+	origSSE := sseSubscribeFn
+	origFetch := fetchAndPinOrgKeyFn
+	t.Cleanup(func() {
+		sseSubscribeFn = origSSE
+		fetchAndPinOrgKeyFn = origFetch
+	})
+
+	t.Run("fetchAndPinOrgKeyFn called once before sseSubscribeFn, with resolved pushCfg", func(t *testing.T) {
+		var mu sync.Mutex
+		var fetchCalled, sseCalled bool
+		var fetchBeforeSSE bool
+		var gotFetchCfg corpus.PushClientConfig
+		invoked := make(chan struct{})
+
+		fetchAndPinOrgKeyFn = func(ctx context.Context, cfg corpus.PushClientConfig) error {
+			mu.Lock()
+			fetchCalled = true
+			gotFetchCfg = cfg
+			// sseSubscribeFn must not have been invoked yet.
+			fetchBeforeSSE = !sseCalled
+			mu.Unlock()
+			return nil
+		}
+		sseSubscribeFn = func(ctx context.Context, cfg corpus.PushClientConfig, onEvent func([]byte, string)) {
+			mu.Lock()
+			sseCalled = true
+			mu.Unlock()
+			close(invoked)
+			<-ctx.Done() // block until the test cancels ctx, like the real SSESubscribe contract
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		cfg := config.Config{Push: &config.PushConfig{AggregatorURL: "https://agg.example.com"}}
+		got := maybeStartSSESubscribe(ctx, cfg)
+		if !got {
+			t.Fatal("maybeStartSSESubscribe returned false, want true when cfg.Push.AggregatorURL is set")
+		}
+
+		select {
+		case <-invoked:
+		case <-time.After(5 * time.Second):
+			t.Fatal("sseSubscribeFn stub was not invoked within 5s")
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if !fetchCalled {
+			t.Error("fetchAndPinOrgKeyFn stub was not invoked")
+		}
+		if !sseCalled {
+			t.Error("sseSubscribeFn stub was not invoked")
+		}
+		if !fetchBeforeSSE {
+			t.Error("fetchAndPinOrgKeyFn was not called before sseSubscribeFn")
+		}
+		if gotFetchCfg.AggregatorURL != "https://agg.example.com" {
+			t.Errorf("fetchAndPinOrgKeyFn cfg.AggregatorURL = %q, want %q", gotFetchCfg.AggregatorURL, "https://agg.example.com")
+		}
+		if gotFetchCfg.OrgSigningPublicKeyPath == "" {
+			t.Error("fetchAndPinOrgKeyFn cfg.OrgSigningPublicKeyPath is empty, want a resolved default")
+		}
+	})
+
+	t.Run("fetch error is fail-soft: sseSubscribeFn still invoked, still returns true", func(t *testing.T) {
+		var mu sync.Mutex
+		var sseCalled bool
+		invoked := make(chan struct{})
+
+		fetchAndPinOrgKeyFn = func(ctx context.Context, cfg corpus.PushClientConfig) error {
+			return errors.New("org-key fetch failed: aggregator unreachable")
+		}
+		sseSubscribeFn = func(ctx context.Context, cfg corpus.PushClientConfig, onEvent func([]byte, string)) {
+			mu.Lock()
+			sseCalled = true
+			mu.Unlock()
+			close(invoked)
+			<-ctx.Done()
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		cfg := config.Config{Push: &config.PushConfig{AggregatorURL: "https://agg.example.com"}}
+		got := maybeStartSSESubscribe(ctx, cfg)
+		if !got {
+			t.Fatal("maybeStartSSESubscribe returned false, want true even when fetchAndPinOrgKeyFn errors (fail-soft)")
+		}
+
+		select {
+		case <-invoked:
+		case <-time.After(5 * time.Second):
+			t.Fatal("sseSubscribeFn stub was not invoked within 5s after a fetch error")
+		}
+
+		mu.Lock()
+		defer mu.Unlock()
+		if !sseCalled {
+			t.Error("sseSubscribeFn stub was not invoked after a fetchAndPinOrgKeyFn error (must be fail-soft)")
+		}
+	})
+
+	t.Run("nil Push does not invoke either seam", func(t *testing.T) {
+		var fetchCalled, sseCalled bool
+		fetchAndPinOrgKeyFn = func(context.Context, corpus.PushClientConfig) error {
+			fetchCalled = true
+			return nil
+		}
+		sseSubscribeFn = func(context.Context, corpus.PushClientConfig, func([]byte, string)) { sseCalled = true }
+
+		got := maybeStartSSESubscribe(context.Background(), config.Config{Push: nil})
+		if got {
+			t.Error("maybeStartSSESubscribe returned true, want false when cfg.Push is nil")
+		}
+		time.Sleep(20 * time.Millisecond)
+		if fetchCalled {
+			t.Error("fetchAndPinOrgKeyFn stub was invoked, want it never called when cfg.Push is nil")
+		}
+		if sseCalled {
+			t.Error("sseSubscribeFn stub was invoked, want it never called when cfg.Push is nil")
+		}
+	})
 }
