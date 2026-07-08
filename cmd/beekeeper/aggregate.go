@@ -245,17 +245,33 @@ Default listen address: 0.0.0.0:4100 (configurable via --listen or aggregate.lis
 	return cmd
 }
 
-// newAggregateRevokeCmd marks a machine's enrollment as revoked in the enrolled-machines registry.
+// newAggregateRevokeCmd marks a machine's enrollment as revoked in the
+// enrolled-machines registry AND withdraws its enrollment authorization by
+// removing its CommonName from the allowlist (T-36-UNREVOKE, NEW-2 fix).
+//
+// Without the allowlist removal, a revoked machine that still holds the
+// shared enrollment token and is still on the allowlist could simply
+// re-enroll and un-revoke itself (Store.AddIfAbsentOrRevoked intentionally
+// allows a revoked CN to supersede its own record with a fresh active one —
+// see T-36-S1b). Removing the CN from the allowlist closes that: a
+// subsequent re-enrollment attempt is rejected 403 by the allowlist gate
+// until an operator explicitly re-allows the CN.
 func newAggregateRevokeCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "revoke <machine-id>",
 		Short: "Revoke a machine's fleet enrollment",
-		Long: `Mark a machine's enrollment as revoked in the enrolled-machines registry.
+		Long: `Mark a machine's enrollment as revoked in the enrolled-machines registry, and
+remove its CommonName from the enrollment allowlist so it cannot silently
+re-enroll and un-revoke itself.
 
 The machine's cert is NOT immediately invalid (Go's stdlib TLS does not auto-check
-CRLs), but a running aggregator re-reads the registry on a short interval and will
-begin returning 403 for the revoked machine — and stop fanning out to its live SSE
-stream — within a few seconds, without needing a restart.
+CRLs), but a running aggregator re-reads the registry AND the allowlist on a short
+interval and will begin returning 403 for the revoked machine — both for its
+existing whoami/push requests and for any re-enrollment attempt — and stop fanning
+out to its live SSE stream, within a few seconds, without needing a restart.
+
+An operator must run 'beekeeper aggregate allow <machine-cn>' again before the
+machine can enroll a fresh certificate.
 
 Future: CRL distribution to make revocation propagate to all enrolled machines
 during mTLS handshake (deferred to the hardening band).`,
@@ -268,6 +284,7 @@ during mTLS handshake (deferred to the hardening band).`,
 				return fmt.Errorf("aggregate revoke: resolve state directory: %w", err)
 			}
 			storePath := filepath.Join(stateDir, "aggregate", "enrolled-machines.json")
+			allowlistPath := filepath.Join(stateDir, "aggregate", "allowlist.json")
 
 			// Allow config override for enrolled-machines path.
 			cfg, err := resolveConfig(cmd)
@@ -288,8 +305,22 @@ during mTLS handshake (deferred to the hardening band).`,
 				return fmt.Errorf("aggregate revoke: %w", err)
 			}
 
+			// T-36-UNREVOKE (NEW-2): withdraw enrollment authorization so the
+			// revoked CN cannot re-enroll until an operator explicitly re-allows
+			// it. This runs AFTER the store revocation succeeds — revocation is
+			// the durable, primary effect; allowlist removal is a defense-in-depth
+			// second effect, but a failure here must still be surfaced.
+			allowlist, err := aggregate.LoadAllowlist(allowlistPath)
+			if err != nil {
+				return fmt.Errorf("aggregate revoke: load allowlist: %w", err)
+			}
+			if err := allowlist.Remove(machineID); err != nil {
+				return fmt.Errorf("aggregate revoke: remove %q from allowlist: %w", machineID, err)
+			}
+
 			fmt.Fprintf(cmd.OutOrStdout(),
-				"Machine %q revoked at %s.\nA running aggregator will pick this up within a few seconds (or on next restart).\n",
+				"Machine %q revoked at %s and removed from the enrollment allowlist.\n"+
+					"A running aggregator picks this up within a few seconds (or on next restart).\n",
 				machineID, now.Format(time.RFC3339))
 			return nil
 		},
@@ -342,7 +373,7 @@ Idempotent: allowing an already-allowlisted CN succeeds with no change.`,
 
 			fmt.Fprintf(cmd.OutOrStdout(),
 				"Machine CommonName %q added to the enrollment allowlist (%s).\n"+
-					"A running aggregator will pick this up when the machine next enrolls.\n",
+					"A running aggregator picks this up within a few seconds (or on next restart).\n",
 				machineCN, allowlistPath)
 			return nil
 		},

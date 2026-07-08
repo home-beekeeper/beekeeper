@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -292,6 +293,13 @@ func Start(ctx context.Context, cfg Config) error {
 	// Re-read the durable store's revocation set on a bounded interval and apply
 	// it union-only (fail-closed: reloads can only add revocations). No new
 	// external dependency — a plain time.Ticker.
+	//
+	// CQ-1/T-36-UNREVOKE fix: the SAME ticker also reloads the allowlist from
+	// disk, so `aggregate allow`/`aggregate revoke` (which now also removes the
+	// CN from the allowlist, see cmd/beekeeper/aggregate.go) both take effect on
+	// a running daemon within one interval, not only on restart. A nil
+	// allowlist (unit-test harnesses that skip the gate entirely) is left nil —
+	// Reload is only called when s.allowlist is non-nil.
 	go func() {
 		ticker := time.NewTicker(revocationReloadInterval)
 		defer ticker.Stop()
@@ -302,6 +310,11 @@ func Start(ctx context.Context, cfg Config) error {
 			case <-ticker.C:
 				if err := store.ReloadRevocations(); err != nil {
 					log.Printf("aggregate: revocation reload: %v", err)
+				}
+				if s.allowlist != nil {
+					if err := s.allowlist.Reload(); err != nil {
+						log.Printf("aggregate: allowlist reload: %v", err)
+					}
 				}
 			}
 		}
@@ -499,7 +512,7 @@ func (s *server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		PublicKeyHex: pubKeyHex,
 		EnrolledAt:   time.Now().UTC(),
 	}); err != nil {
-		if err == errActiveEnrollmentExists {
+		if errors.Is(err, errActiveEnrollmentExists) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusConflict)
 			_, _ = fmt.Fprint(w, `{"error":"an active enrollment already exists for this machine CommonName"}`)
