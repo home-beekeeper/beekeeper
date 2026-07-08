@@ -604,3 +604,181 @@ func TestAggregatorHTTPServerTimeouts(t *testing.T) {
 		t.Errorf("WriteTimeout must be 0 (unbounded) so SSE streaming is not killed; got %v", srv.WriteTimeout)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Task 2 (S1 fix, D-01, T-36-S1) TDD RED tests: handleEnroll two-gate +
+// Store.AddIfAbsentOrRevoked. These are the minimal RED-phase tests proving
+// the handler-level behavior; the full adversarial suite (with
+// zero-state-mutation assertions and the officially-named test functions)
+// lives in enroll_security_test.go (Task 3).
+// ---------------------------------------------------------------------------
+
+// TestServerHandleEnrollAllowlistGate verifies the S1 fix's fine-grained gate:
+// with a non-nil allowlist configured, a CSR whose CommonName is NOT on the
+// allowlist is rejected 403; the same CN, once added to the allowlist,
+// succeeds 200.
+func TestServerHandleEnrollAllowlistGate(t *testing.T) {
+	tc := newTestCerts(t)
+	addr, agg := startAggServer(t, tc)
+
+	allowlist, err := LoadAllowlist(filepath.Join(t.TempDir(), "allowlist.json"))
+	if err != nil {
+		t.Fatalf("LoadAllowlist: %v", err)
+	}
+	agg.allowlist = allowlist
+
+	machineID := "task2-not-allowlisted"
+	_, csrPEM := generateTestCSR(t, machineID)
+	client := buildMTLSClient(t, tc.caCertPEM, nil)
+
+	resp := postEnroll(t, client, addr, tc.cfg.EnrollmentToken, enrollRequest{
+		CSRPEM:    string(csrPEM),
+		MachineID: machineID,
+	})
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("enroll non-allowlisted CN: got %d, want 403; body: %q", resp.StatusCode, body)
+	}
+	if _, ok := agg.store.Get(machineID); ok {
+		t.Error("store must be unchanged after allowlist rejection (zero state mutation)")
+	}
+
+	// Now allowlist the CN and retry — must succeed.
+	if err := allowlist.Add(machineID); err != nil {
+		t.Fatalf("allowlist.Add: %v", err)
+	}
+	resp2 := postEnroll(t, client, addr, tc.cfg.EnrollmentToken, enrollRequest{
+		CSRPEM:    string(csrPEM),
+		MachineID: machineID,
+	})
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp2.Body)
+		t.Fatalf("enroll allowlisted CN: got %d, want 200; body: %q", resp2.StatusCode, body)
+	}
+}
+
+// TestServerHandleEnrollRejectsActiveCNReenroll verifies the identity-takeover
+// sub-fix: re-enrolling an already-active (non-revoked) CN returns 409 and
+// leaves the existing record untouched.
+func TestServerHandleEnrollRejectsActiveCNReenroll(t *testing.T) {
+	tc := newTestCerts(t)
+	addr, agg := startAggServer(t, tc)
+	client := buildMTLSClient(t, tc.caCertPEM, nil)
+
+	machineID := "task2-active-reenroll"
+	_, csrPEM := generateTestCSR(t, machineID)
+
+	resp := postEnroll(t, client, addr, tc.cfg.EnrollmentToken, enrollRequest{
+		CSRPEM:    string(csrPEM),
+		MachineID: machineID,
+	})
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("initial enroll: got %d, want 200; body: %q", resp.StatusCode, body)
+	}
+	resp.Body.Close()
+
+	original, ok := agg.store.Get(machineID)
+	if !ok {
+		t.Fatal("store must have the machine after initial enroll")
+	}
+
+	// Re-submit a fresh CSR for the SAME CommonName — must be rejected.
+	_, csrPEM2 := generateTestCSR(t, machineID)
+	resp2 := postEnroll(t, client, addr, tc.cfg.EnrollmentToken, enrollRequest{
+		CSRPEM:    string(csrPEM2),
+		MachineID: machineID,
+	})
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusConflict {
+		body, _ := io.ReadAll(resp2.Body)
+		t.Fatalf("re-enroll active CN: got %d, want 409; body: %q", resp2.StatusCode, body)
+	}
+
+	after, ok := agg.store.Get(machineID)
+	if !ok {
+		t.Fatal("store must still have the machine after rejected re-enroll")
+	}
+	if after.EnrolledAt != original.EnrolledAt || after.PublicKeyHex != original.PublicKeyHex {
+		t.Error("existing record must be unchanged after a rejected active-CN re-enroll")
+	}
+}
+
+// TestServerHandleEnrollAllowsRevokedCNReenroll verifies that a previously
+// revoked CN CAN re-enroll (RevokedAt != nil path is still allowed).
+func TestServerHandleEnrollAllowsRevokedCNReenroll(t *testing.T) {
+	tc := newTestCerts(t)
+	addr, agg := startAggServer(t, tc)
+	client := buildMTLSClient(t, tc.caCertPEM, nil)
+
+	machineID := "task2-revoked-reenroll"
+	_, csrPEM := generateTestCSR(t, machineID)
+
+	resp := postEnroll(t, client, addr, tc.cfg.EnrollmentToken, enrollRequest{
+		CSRPEM:    string(csrPEM),
+		MachineID: machineID,
+	})
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Fatalf("initial enroll: got %d, want 200; body: %q", resp.StatusCode, body)
+	}
+	resp.Body.Close()
+
+	if err := agg.store.Revoke(machineID, time.Now().UTC()); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+
+	_, csrPEM2 := generateTestCSR(t, machineID)
+	resp2 := postEnroll(t, client, addr, tc.cfg.EnrollmentToken, enrollRequest{
+		CSRPEM:    string(csrPEM2),
+		MachineID: machineID,
+	})
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp2.Body)
+		t.Fatalf("re-enroll revoked CN: got %d, want 200; body: %q", resp2.StatusCode, body)
+	}
+}
+
+// TestStoreAddIfAbsentOrRevokedBranches unit-tests Store.AddIfAbsentOrRevoked
+// directly across the absent / active / revoked branches.
+func TestStoreAddIfAbsentOrRevokedBranches(t *testing.T) {
+	dir := t.TempDir()
+	s, err := LoadStore(filepath.Join(dir, "enrolled.json"))
+	if err != nil {
+		t.Fatalf("LoadStore: %v", err)
+	}
+
+	// Absent -> insert succeeds.
+	if err := s.AddIfAbsentOrRevoked(EnrolledMachine{MachineID: "m1", EnrolledAt: time.Now().UTC()}); err != nil {
+		t.Fatalf("AddIfAbsentOrRevoked (absent): unexpected error: %v", err)
+	}
+	if _, ok := s.Get("m1"); !ok {
+		t.Fatal("m1 must be present after AddIfAbsentOrRevoked")
+	}
+
+	// Active (non-revoked) -> reject, no overwrite.
+	if err := s.AddIfAbsentOrRevoked(EnrolledMachine{MachineID: "m1", PublicKeyHex: "attacker-key", EnrolledAt: time.Now().UTC()}); err == nil {
+		t.Fatal("AddIfAbsentOrRevoked (active): expected error, got nil")
+	}
+	m, _ := s.Get("m1")
+	if m.PublicKeyHex == "attacker-key" {
+		t.Error("AddIfAbsentOrRevoked (active): must not overwrite the existing record")
+	}
+
+	// Revoked -> insert succeeds (supersedes the revoked record).
+	if err := s.Revoke("m1", time.Now().UTC()); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if err := s.AddIfAbsentOrRevoked(EnrolledMachine{MachineID: "m1", PublicKeyHex: "new-key", EnrolledAt: time.Now().UTC()}); err != nil {
+		t.Fatalf("AddIfAbsentOrRevoked (revoked): unexpected error: %v", err)
+	}
+	m2, ok := s.Get("m1")
+	if !ok || m2.PublicKeyHex != "new-key" || m2.RevokedAt != nil {
+		t.Errorf("AddIfAbsentOrRevoked (revoked): got %+v, want fresh non-revoked record", m2)
+	}
+}
