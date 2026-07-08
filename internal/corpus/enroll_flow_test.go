@@ -129,6 +129,45 @@ func TestBuildEnrollmentTLSConfigFingerprintMismatch(t *testing.T) {
 	}
 }
 
+// TestVerifyPeerCertificateRejectsForeignLeafWithRealCA is the T-36-MITM
+// regression test (NEW-1, HIGH): an on-path attacker who serves the real,
+// publicly-fetchable org CA cert ALONGSIDE its own independent leaf (a
+// distinct keypair, NOT signed by that CA) must be rejected. Before the
+// chain-verification fix, VerifyPeerCertificate matched the pinned
+// fingerprint against ANY cert in the presented chain — including the CA
+// entry — and accepted the handshake without ever checking that rawCerts[0]
+// (the leaf whose key possession TLS actually proves) chains to that CA.
+// This test FAILS if that fix is reverted, proving the match-any-in-chain
+// bypass stays closed.
+func TestVerifyPeerCertificateRejectsForeignLeafWithRealCA(t *testing.T) {
+	// The real org CA, self-signed, whose fingerprint the operator pins.
+	realCADER, _ := generateTestCert(t, "real-org-ca")
+	realCACert, err := x509.ParseCertificate(realCADER)
+	if err != nil {
+		t.Fatalf("parse real CA: %v", err)
+	}
+	sum := sha256.Sum256(realCACert.RawSubjectPublicKeyInfo)
+	pinnedFingerprint := formatFingerprintHex(sum[:])
+
+	// The attacker's leaf: an INDEPENDENT keypair/cert, self-signed with its
+	// own key — critically, NOT issued by realCADER's key. An on-path
+	// attacker holds this key; it fetched realCADER from the unauthenticated
+	// GET /api/v1/ca.crt endpoint and is replaying it verbatim alongside its
+	// own leaf, hoping the fingerprint-match-anywhere-in-chain bug lets it
+	// through.
+	attackerLeafDER, _ := generateTestCert(t, "attacker-leaf")
+
+	cfg := buildEnrollmentTLSConfig(pinnedFingerprint)
+
+	// rawCerts[0] (the leaf TLS actually proved key-possession of) is the
+	// attacker's own cert; rawCerts[1] is the real CA — the exact
+	// [attacker-leaf, real-CA] shape described in NEW-1.
+	err = cfg.VerifyPeerCertificate([][]byte{attackerLeafDER, realCADER}, nil)
+	if err == nil {
+		t.Fatal("VerifyPeerCertificate([attacker-leaf, real-CA]): expected rejection (leaf does not chain to pinned CA), got nil error — MITM bypass is open")
+	}
+}
+
 // TestEnrollFingerprintMismatchAborts starts a TLS server and calls Enroll with a
 // wrong --ca-fingerprint; the enroll flow must abort with "fingerprint mismatch" and
 // must write no cert file (T-32-15).
