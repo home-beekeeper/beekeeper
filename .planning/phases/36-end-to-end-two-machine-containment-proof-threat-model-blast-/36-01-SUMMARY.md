@@ -108,3 +108,7 @@ None - no external service configuration required.
 ---
 *Phase: 36-end-to-end-two-machine-containment-proof-threat-model-blast*
 *Completed: 2026-07-08*
+
+## Self-Check: PASSED
+
+All claimed commit hashes (`d7dc538`, `36ba0ba`, `ac5fa8d`, `0a4f720`) and modified/created file paths (`internal/config/layered.go`, `internal/config/config_test.go`, `cmd/beekeeper/main.go`, `cmd/beekeeper/main_test.go`, this SUMMARY.md) verified present in git log and on disk.
