@@ -58,10 +58,10 @@ Requirements for this milestone. Each maps to exactly one roadmap phase (32–36
 
 - [x] **SDEF-01**: The receiver applies a string-equality `action_hint` allowlist (`watch_and_block` only) independent of the Go type system, with a fuzz gate on the receive-side envelope parser as a release gate.
 - [x] **SDEF-02**: The aggregator applies a string-equality `action_hint` check on ingest (rejecting and mutating zero state on anything other than `watch_and_block`), with a fuzz gate on the inbound-push parser as a release gate.
-- [ ] **SDEF-03**: `auto_purge` / any destructive action remains unrepresentable in a pushable envelope and unacceptable at sender, aggregator, and receiver (the compile-time guard plus both string checks).
-- [ ] **SDEF-04**: A two-machine end-to-end containment proof (machine A confirms → pushes → machine B receives, verifies, scans, arms within seconds) passes as a first-slice release gate, including an aggregator-restart replay-rejection test.
-- [ ] **SDEF-05**: `THREAT-MODEL.md` is updated with the honest time-to-containment framing (faster containment for confirmed incidents within an opted-in fleet; not a broader or more authoritative catalog than OSV) and names the first-slice residual risks (the unsigned overlay is warn-tier; overlay signing deferred).
-- [ ] **SDEF-06**: A blast-radius audit confirms all PRD §8 guards hold simultaneously at sender, aggregator, and receiver before any public announcement.
+- [x] **SDEF-03**: `auto_purge` / any destructive action remains unrepresentable in a pushable envelope and unacceptable at sender, aggregator, and receiver (the compile-time guard plus both string checks).
+- [x] **SDEF-04**: A two-machine end-to-end containment proof (machine A confirms → pushes → machine B receives, verifies, scans, arms within seconds) passes as a first-slice release gate, including an aggregator-restart replay-rejection test.
+- [x] **SDEF-05**: `THREAT-MODEL.md` is updated with the honest time-to-containment framing (faster containment for confirmed incidents within an opted-in fleet; not a broader or more authoritative catalog than OSV) and names the first-slice residual risks (the unsigned overlay is warn-tier; overlay signing deferred).
+- [x] **SDEF-06**: A blast-radius audit confirms all PRD §8 guards hold simultaneously at sender, aggregator, and receiver before any public announcement.
 
 ---
 
@@ -127,7 +127,7 @@ Final mapping (roadmapper-confirmed 2026-06-30; ROADMAP.md written). Each requir
 | SDEF-01 | Phase 35 | Complete |
 | SDEF-03 | Phase 36 | Pending |
 | SDEF-04 | Phase 36 | Pending |
-| SDEF-05 | Phase 36 | Pending |
+| SDEF-05 | Phase 36 | Complete |
 | SDEF-06 | Phase 36 | Pending |
 
 **Coverage:**

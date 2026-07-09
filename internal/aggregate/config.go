@@ -41,6 +41,16 @@ type Config struct {
 	// internal/config.AggregateConfig.OrgSigningKeyPath 1:1.
 	// Default (resolved by the CLI, not here): <StateDir>/aggregate/org-signing.key.
 	OrgSigningKeyPath string
+
+	// AllowlistPath is the path to the operator-managed CN allowlist
+	// (allowlist.json) — the S1 fix's second, fine-grained enrollment gate
+	// (T-36-S1, D-01). An empty path or a missing file at this path yields an
+	// empty (deny-all) allowlist when loaded via LoadAllowlist; `aggregate
+	// serve` always resolves and loads this path so production enrollment is
+	// gated by default (fail-closed). Unit-test harnesses that leave
+	// server.allowlist nil skip the gate entirely — see handleEnroll.
+	// Default (resolved by the CLI, not here): <StateDir>/aggregate/allowlist.json.
+	AllowlistPath string
 }
 
 // effectiveServingCertPath returns ServingCertPath unchanged.

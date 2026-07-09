@@ -23,7 +23,7 @@ import (
 	"github.com/home-beekeeper/beekeeper/internal/platform"
 )
 
-// newAggregateCmd returns the parent 'beekeeper aggregate' command with init/serve/revoke
+// newAggregateCmd returns the parent 'beekeeper aggregate' command with init/serve/revoke/allow
 // subcommands. This mirrors the newGatewayCmd structure (main.go:1386) per AGG-01.
 func newAggregateCmd() *cobra.Command {
 	aggregateCmd := &cobra.Command{
@@ -35,12 +35,14 @@ machines into the fleet and (in later phases) aggregates push telemetry.
 Subcommands:
   init   — bootstrap the org CA keypair + aggregator serving cert (run once on the aggregator host)
   serve  — start the aggregator daemon (foreground, Ctrl+C to stop; TLS required)
-  revoke — revoke a machine's enrollment (marks it in the enrolled-machines registry)`,
+  revoke — revoke a machine's enrollment (marks it in the enrolled-machines registry)
+  allow  — pre-authorize a machine CommonName for enrollment (S1 fix: CN allowlist gate)`,
 	}
 	aggregateCmd.AddCommand(
 		newAggregateInitCmd(),
 		newAggregateServeCmd(),
 		newAggregateRevokeCmd(),
+		newAggregateAllowCmd(),
 	)
 	return aggregateCmd
 }
@@ -215,6 +217,13 @@ Default listen address: 0.0.0.0:4100 (configurable via --listen or aggregate.lis
 			if aggCfg.OrgSigningKeyPath == "" {
 				aggCfg.OrgSigningKeyPath = filepath.Join(aggDir, "org-signing.key")
 			}
+			// S1 fix (D-01, T-36-S1): production `aggregate serve` ALWAYS
+			// resolves AllowlistPath so the CN allowlist gate is active by
+			// default (empty allowlist = deny). There is no config override
+			// for this path today (no AggregateConfig.AllowlistPath field
+			// exists yet) — the StateDir-relative path is the single source
+			// of truth, mirrored by `aggregate allow` below.
+			aggCfg.AllowlistPath = filepath.Join(aggDir, "allowlist.json")
 
 			effectiveListen := aggCfg.ListenAddr
 			if effectiveListen == "" {
@@ -236,17 +245,33 @@ Default listen address: 0.0.0.0:4100 (configurable via --listen or aggregate.lis
 	return cmd
 }
 
-// newAggregateRevokeCmd marks a machine's enrollment as revoked in the enrolled-machines registry.
+// newAggregateRevokeCmd marks a machine's enrollment as revoked in the
+// enrolled-machines registry AND withdraws its enrollment authorization by
+// removing its CommonName from the allowlist (T-36-UNREVOKE, NEW-2 fix).
+//
+// Without the allowlist removal, a revoked machine that still holds the
+// shared enrollment token and is still on the allowlist could simply
+// re-enroll and un-revoke itself (Store.AddIfAbsentOrRevoked intentionally
+// allows a revoked CN to supersede its own record with a fresh active one —
+// see T-36-S1b). Removing the CN from the allowlist closes that: a
+// subsequent re-enrollment attempt is rejected 403 by the allowlist gate
+// until an operator explicitly re-allows the CN.
 func newAggregateRevokeCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "revoke <machine-id>",
 		Short: "Revoke a machine's fleet enrollment",
-		Long: `Mark a machine's enrollment as revoked in the enrolled-machines registry.
+		Long: `Mark a machine's enrollment as revoked in the enrolled-machines registry, and
+remove its CommonName from the enrollment allowlist so it cannot silently
+re-enroll and un-revoke itself.
 
 The machine's cert is NOT immediately invalid (Go's stdlib TLS does not auto-check
-CRLs), but a running aggregator re-reads the registry on a short interval and will
-begin returning 403 for the revoked machine — and stop fanning out to its live SSE
-stream — within a few seconds, without needing a restart.
+CRLs), but a running aggregator re-reads the registry AND the allowlist on a short
+interval and will begin returning 403 for the revoked machine — both for its
+existing whoami/push requests and for any re-enrollment attempt — and stop fanning
+out to its live SSE stream, within a few seconds, without needing a restart.
+
+An operator must run 'beekeeper aggregate allow <machine-cn>' again before the
+machine can enroll a fresh certificate.
 
 Future: CRL distribution to make revocation propagate to all enrolled machines
 during mTLS handshake (deferred to the hardening band).`,
@@ -259,6 +284,7 @@ during mTLS handshake (deferred to the hardening band).`,
 				return fmt.Errorf("aggregate revoke: resolve state directory: %w", err)
 			}
 			storePath := filepath.Join(stateDir, "aggregate", "enrolled-machines.json")
+			allowlistPath := filepath.Join(stateDir, "aggregate", "allowlist.json")
 
 			// Allow config override for enrolled-machines path.
 			cfg, err := resolveConfig(cmd)
@@ -279,9 +305,76 @@ during mTLS handshake (deferred to the hardening band).`,
 				return fmt.Errorf("aggregate revoke: %w", err)
 			}
 
+			// T-36-UNREVOKE (NEW-2): withdraw enrollment authorization so the
+			// revoked CN cannot re-enroll until an operator explicitly re-allows
+			// it. This runs AFTER the store revocation succeeds — revocation is
+			// the durable, primary effect; allowlist removal is a defense-in-depth
+			// second effect, but a failure here must still be surfaced.
+			allowlist, err := aggregate.LoadAllowlist(allowlistPath)
+			if err != nil {
+				return fmt.Errorf("aggregate revoke: load allowlist: %w", err)
+			}
+			if err := allowlist.Remove(machineID); err != nil {
+				return fmt.Errorf("aggregate revoke: remove %q from allowlist: %w", machineID, err)
+			}
+
 			fmt.Fprintf(cmd.OutOrStdout(),
-				"Machine %q revoked at %s.\nA running aggregator will pick this up within a few seconds (or on next restart).\n",
+				"Machine %q revoked at %s and removed from the enrollment allowlist.\n"+
+					"A running aggregator picks this up within a few seconds (or on next restart).\n",
 				machineID, now.Format(time.RFC3339))
+			return nil
+		},
+	}
+}
+
+// newAggregateAllowCmd pre-authorizes a machine CommonName (CN) for enrollment
+// by adding it to the operator-managed CN allowlist (S1 fix, D-01, T-36-S1).
+//
+// This is the second, fine-grained enrollment gate: the shared bearer token
+// proves "has org access at all"; the allowlist proves "is this specific
+// machine". `beekeeper aggregate serve` always loads the allowlist, so an
+// empty (never-populated) allowlist denies every enrollment attempt
+// (fail-closed) — an operator MUST run `aggregate allow <machine-cn>` before
+// a machine can enroll.
+func newAggregateAllowCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "allow <machine-cn>",
+		Short: "Pre-authorize a machine CommonName for enrollment (CN allowlist)",
+		Long: `Pre-authorize a machine's CommonName (CN) for enrollment into the fleet by
+adding it to the operator-managed CN allowlist.
+
+'beekeeper aggregate serve' always loads this allowlist and gates
+POST /api/v1/enroll on it as a SECOND, independent check alongside the shared
+enrollment bearer token: the token proves "has org access at all"; the
+allowlist proves "is this specific machine". An empty allowlist denies every
+enrollment attempt (fail-closed) — this command must be run once per machine,
+using the CommonName the machine's CSR will present, before that machine can
+successfully enroll.
+
+Idempotent: allowing an already-allowlisted CN succeeds with no change.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			machineCN := args[0]
+
+			stateDir, err := platform.StateDir()
+			if err != nil {
+				return fmt.Errorf("aggregate allow: resolve state directory: %w", err)
+			}
+			allowlistPath := filepath.Join(stateDir, "aggregate", "allowlist.json")
+
+			allowlist, err := aggregate.LoadAllowlist(allowlistPath)
+			if err != nil {
+				return fmt.Errorf("aggregate allow: load allowlist: %w", err)
+			}
+
+			if err := allowlist.Add(machineCN); err != nil {
+				return fmt.Errorf("aggregate allow: %w", err)
+			}
+
+			fmt.Fprintf(cmd.OutOrStdout(),
+				"Machine CommonName %q added to the enrollment allowlist (%s).\n"+
+					"A running aggregator picks this up within a few seconds (or on next restart).\n",
+				machineCN, allowlistPath)
 			return nil
 		},
 	}

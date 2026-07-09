@@ -256,6 +256,38 @@ jobs:
       - name: Run live-binary E2E (TestE2ELiveBinary)
         run: go test -tags e2e -run TestE2ELiveBinary ./internal/check/...
 
+  e2e-fleet:
+    # Phase 36 release gate (SDEF-04): the first-slice two-machine fleet-loop
+    # release gate. TestTwoMachineFleetContainmentE2E compiles the real
+    # beekeeper binary (beekeeperhomeoverride tag) and drives ONE aggregator
+    # subprocess + two hermetic BEEKEEPER_HOME machine roots over real mTLS:
+    # machine A confirms a malicious incident and pushes, machine B receives,
+    # verifies against the pinned org key, runs a scoped scan, and arms
+    # containment -- asserted by bounded polling, never a fixed sleep -- plus
+    # an aggregator-restart replay-rejection assertion against the durable
+    # bbolt receive-side nonce store (Phase 35). Deterministic + offline:
+    # loopback-only TLS, no registry/OSV fetch, no external network call.
+    # timeout-minutes is explicit (not the workflow default) because the job
+    # spawns three subprocesses (aggregator + 2 machines) plus several TLS
+    # handshakes and bounded polling loops -- fail fast and legibly rather
+    # than hitting a less-clear default timeout.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run two-machine fleet containment E2E (TestTwoMachineFleetContainmentE2E)
+        run: go test -tags e2e -run TestTwoMachineFleetContainmentE2E ./cmd/beekeeper/... -count=1 -v
+
   # The kernel-VM probe tests (test-sentry-kernel-5-4 / -5-15) moved to
   # .github/workflows/ebpf-kernel.yml. They require a nested-VM (little-vm-helper)
   # setup that needs a rebuild on a Linux runner, so they no longer block PR CI.
@@ -334,7 +366,7 @@ jobs:
 
   release-gate:
     runs-on: ubuntu-22.04
-    needs: [fuzz, fuzz-ipc, fuzz-llamafirewall, fuzz-sentry, fuzz-push, fuzz-receive-push, fuzz-gateway, test-eslogger-fields, coverage-floor, e2e]
+    needs: [fuzz, fuzz-ipc, fuzz-llamafirewall, fuzz-sentry, fuzz-push, fuzz-receive-push, fuzz-gateway, test-eslogger-fields, coverage-floor, e2e, e2e-fleet]
     steps:
       - name: Harden the runner
         uses: step-security/harden-runner@9af89fc71515a100421586dfdb3dc9c984fbf411 # v2.19.4

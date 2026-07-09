@@ -399,3 +399,65 @@ func TestPushConfigOrgSigningPublicKeyPath(t *testing.T) {
 		}
 	})
 }
+
+// TestMergePushConfigPreservesOrgSigningPublicKeyPath (Phase 36, 36-01, SDEF-04
+// mandatory prerequisite): mergePushConfig previously omitted OrgSigningPublicKeyPath
+// from its field-by-field src-wins-if-nonzero copy — the same bug class as the
+// v1.4.0 FRB-05 missing-merge regression. A layered merge where only the lower
+// layer sets the pinned org-signing public key path must preserve that field in
+// the merged result; without the pinned path, ReceiveAndActuate cannot locate the
+// org key and rejects every fan-out envelope.
+func TestMergePushConfigPreservesOrgSigningPublicKeyPath(t *testing.T) {
+	t.Run("direct mergePushConfig call preserves the field", func(t *testing.T) {
+		dst := &PushConfig{
+			AggregatorURL:           "https://agg.corp.example.com:4100",
+			OrgSigningPublicKeyPath: "/state/corpus/org-signing-public.key",
+		}
+		src := &PushConfig{
+			// Upper layer leaves OrgSigningPublicKeyPath empty; must not clobber dst.
+		}
+		merged := mergePushConfig(dst, src)
+		if merged.OrgSigningPublicKeyPath != "/state/corpus/org-signing-public.key" {
+			t.Errorf("mergePushConfig dropped OrgSigningPublicKeyPath: got %q, want %q",
+				merged.OrgSigningPublicKeyPath, "/state/corpus/org-signing-public.key")
+		}
+	})
+
+	t.Run("src non-empty wins over dst", func(t *testing.T) {
+		dst := &PushConfig{OrgSigningPublicKeyPath: "/state/corpus/old-org-signing-public.key"}
+		src := &PushConfig{OrgSigningPublicKeyPath: "/state/corpus/new-org-signing-public.key"}
+		merged := mergePushConfig(dst, src)
+		if merged.OrgSigningPublicKeyPath != "/state/corpus/new-org-signing-public.key" {
+			t.Errorf("mergePushConfig OrgSigningPublicKeyPath = %q, want src-wins value %q",
+				merged.OrgSigningPublicKeyPath, "/state/corpus/new-org-signing-public.key")
+		}
+	})
+
+	t.Run("two trusted-layer LoadLayered merge preserves the lower layer's value", func(t *testing.T) {
+		// Push is a TRUSTED-ONLY block (T-32-10) — only the system/user layers
+		// (both merged via the trusted merge()) may set it; the untrusted project
+		// layer refuses Push entirely (see TestPushConfigUntrustedLayerIgnored).
+		// Lower (system) layer pins the org-signing public key path.
+		systemPath := writeConfig(t, `{"push":{"aggregator_url":"https://agg.example.com","org_signing_public_key_path":"/state/corpus/org-signing-public.key"}}`)
+		// Upper (user) layer sets an unrelated Push field and leaves
+		// org_signing_public_key_path absent — the trusted merge path must not
+		// drop the lower layer's pinned key path.
+		userPath := writeConfig(t, `{"push":{"max_envelope_age_sec":300}}`)
+
+		cfg, err := LoadLayered(LayerOpts{SystemPath: systemPath, UserPath: userPath})
+		if err != nil {
+			t.Fatalf("LoadLayered returned error: %v", err)
+		}
+		if cfg.Push == nil {
+			t.Fatal("merged cfg.Push is nil (want non-nil after layered merge)")
+		}
+		if cfg.Push.OrgSigningPublicKeyPath != "/state/corpus/org-signing-public.key" {
+			t.Errorf("layered merge dropped Push.OrgSigningPublicKeyPath: got %q, want %q",
+				cfg.Push.OrgSigningPublicKeyPath, "/state/corpus/org-signing-public.key")
+		}
+		if cfg.Push.MaxEnvelopeAgeSec != 300 {
+			t.Errorf("layered merge lost user layer's MaxEnvelopeAgeSec: got %d, want 300",
+				cfg.Push.MaxEnvelopeAgeSec)
+		}
+	})
+}

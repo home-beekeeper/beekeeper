@@ -1046,6 +1046,9 @@ func mergePushConfig(dst, src *PushConfig) *PushConfig {
 	if src.OrgCACertPath != "" {
 		dst.OrgCACertPath = src.OrgCACertPath
 	}
+	if src.OrgSigningPublicKeyPath != "" {
+		dst.OrgSigningPublicKeyPath = src.OrgSigningPublicKeyPath
+	}
 	if src.PushEnabled {
 		dst.PushEnabled = true
 	}

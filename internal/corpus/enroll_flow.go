@@ -62,14 +62,31 @@ type EnrollConfig struct {
 }
 
 // buildEnrollmentTLSConfig returns a *tls.Config with InsecureSkipVerify=true PAIRED with
-// a VerifyPeerCertificate callback that returns nil only when a cert's
-// SHA-256(SubjectPublicKeyInfo) matches expectedFingerprintHex (case/colon-insensitive).
+// a VerifyPeerCertificate callback that returns nil only when BOTH: (a) some presented
+// cert's SHA-256(SubjectPublicKeyInfo) matches expectedFingerprintHex
+// (case/colon-insensitive) — that cert is treated as the pinned CA — AND (b) the leaf
+// (rawCerts[0], the ONLY cert whose private-key possession the TLS handshake actually
+// proves) cryptographically chains to that pinned CA.
 //
 // InsecureSkipVerify=true is intentional here: on first enrollment the org CA is not in
 // the OS trust store, so standard chain verification would always fail. The
 // VerifyPeerCertificate callback is the ONLY trust anchor — it provides equivalent
 // security to CA-verified TLS when the operator has distributed the correct fingerprint
 // out-of-band.
+//
+// T-36-MITM (NEW-1, fixed): the org CA is served unauthenticated at GET /api/v1/ca.crt,
+// so an on-path attacker can always obtain it. Before this fix, a match on ANY presented
+// cert's fingerprint (including a CA cert presented alongside an unrelated attacker-held
+// leaf) was accepted — Go's TLS stack does not itself enforce chain linkage when
+// InsecureSkipVerify=true, so the attacker never needed the CA's private key. Requiring
+// the leaf to Verify() against a roots pool containing ONLY the fingerprint-matched cert
+// closes that gap: an attacker can present the real (public) CA, but cannot produce a
+// leaf that chains to it without the CA's private key. The self-signed single-cert case
+// (leaf == CA, the common shape in unit tests and small deployments) still passes,
+// because a self-signed root verifies against a pool containing itself.
+//
+// No DNSName is set on the VerifyOptions — this is a fingerprint pin, not a hostname
+// check.
 //
 // WARNING — scope restriction: this TLS config MUST be used ONLY for the initial
 // enrollment handshake (GET /api/v1/ca.crt, POST /api/v1/enroll). After enrollment,
@@ -88,8 +105,14 @@ func buildEnrollmentTLSConfig(expectedFingerprintHex string) *tls.Config {
 			if len(rawCerts) == 0 {
 				return fmt.Errorf("enroll: aggregator presented no TLS certificate")
 			}
-			// Check each cert in the presented chain.
-			// For a self-signed org CA there is exactly one cert in the chain.
+			fingerprintMismatchErr := fmt.Errorf(
+				"enroll: aggregator CA fingerprint mismatch; expected %s — verify out-of-band distribution",
+				expectedFingerprintHex)
+
+			// Find the presented cert whose SPKI fingerprint matches the pinned
+			// value — this is the trust anchor the operator confirmed out-of-band.
+			// For a self-signed org CA presented alone there is exactly one cert.
+			var matchedCA *x509.Certificate
 			for _, der := range rawCerts {
 				cert, err := x509.ParseCertificate(der)
 				if err != nil {
@@ -99,12 +122,40 @@ func buildEnrollmentTLSConfig(expectedFingerprintHex string) *tls.Config {
 				actual := formatFingerprintHex(sum[:])
 				// Case- and colon-insensitive comparison (operators paste in both forms).
 				if normalizeFingerprint(actual) == normalizeFingerprint(expectedFingerprintHex) {
-					return nil // fingerprint match
+					matchedCA = cert
+					break
 				}
 			}
-			return fmt.Errorf(
-				"enroll: aggregator CA fingerprint mismatch; expected %s — verify out-of-band distribution",
-				expectedFingerprintHex)
+			if matchedCA == nil {
+				return fingerprintMismatchErr
+			}
+
+			// T-36-MITM: the leaf is rawCerts[0] — the only cert whose key
+			// possession this handshake has proven. It MUST cryptographically
+			// chain to the fingerprint-matched CA above; matching the fingerprint
+			// against some OTHER cert in the presented chain (as before this fix)
+			// proves nothing about who holds the leaf's key.
+			leaf, err := x509.ParseCertificate(rawCerts[0])
+			if err != nil {
+				return fmt.Errorf("enroll: parse presented leaf certificate: %w", err)
+			}
+
+			roots := x509.NewCertPool()
+			roots.AddCert(matchedCA)
+			if _, err := leaf.Verify(x509.VerifyOptions{
+				Roots: roots,
+				// KeyUsageAny: this is a fingerprint pin, not an EKU policy check —
+				// the serving leaf's ExtKeyUsageServerAuth (or a self-signed CA's
+				// absent EKU) must not gate a MITM-defense check that has nothing
+				// to do with key-usage policy.
+				KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+			}); err != nil {
+				return fmt.Errorf(
+					"enroll: presented leaf certificate does not chain to the pinned CA (fingerprint %s) — possible MITM; verify out-of-band distribution: %w",
+					expectedFingerprintHex, err)
+			}
+
+			return nil
 		},
 	}
 }

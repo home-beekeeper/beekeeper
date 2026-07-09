@@ -369,11 +369,17 @@ func TestWatchFirstRunEmptyState(t *testing.T) {
 	select {
 	case <-called:
 		// Good — first-run delta fired.
-	case <-time.After(2 * time.Second):
+	case <-time.After(15 * time.Second):
+		// D-06 de-flake: widened from 2s to 15s. testPollInterval is 30ms, so
+		// under normal load the first tick (and thus onDelta) fires almost
+		// immediately; 2s was already generous but proved too tight under
+		// full-suite CI/CPU contention. Test-only widening — does not touch
+		// the production ticker path in watch.go.
+		//
 		// If state was pre-populated as empty with hash="", the first real
 		// snapshot (hash-v1) should still be a change. If nothing fired, fail.
 		cancel()
-		t.Error("Watch did not fire onDelta on first run within 2 seconds")
+		t.Error("Watch did not fire onDelta on first run within 15 seconds")
 	}
 
 	select {
